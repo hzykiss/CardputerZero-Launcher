@@ -203,11 +203,6 @@ static long long g_quick_close_t0 = 0;
 static int g_app_menu_open = 0;
 static int g_app_menu_app = -1;
 static int g_app_menu_sel = 0;
-static int g_pending_enter = 0;
-static int g_pending_enter_surface = 0; /* 1 home, 2 drawer */
-static int g_pending_enter_consumed = 0;
-static int g_pending_enter_app = -1;
-static long long g_pending_enter_t0 = 0;
 static int g_held_key = 0, g_held_key_mods = 0;
 static int g_held_count = 0;
 static long long g_held_t0 = 0, g_held_next = 0;
@@ -1134,6 +1129,86 @@ static void draw_qs_highlight(float cx, float cy, float r)
     gfx_rrect_stroke(cx - r, cy - r * 0.85f, r * 2.0f, r * 1.7f, r * 0.55f, 1.0f, C_ACCENT, 220);
 }
 
+typedef struct {
+    int kind;
+    float S;
+    float cx;
+    float left, right;      /* full slot visual bounds incl battery text */
+    float hl_left, hl_right;/* focused icon bounds */
+    float text_right, tw;
+} BarSlot;
+
+static float bar_base_size(int kind)
+{
+    switch (kind) {
+    case QS_BRIGHT: return 7.0f;
+    case QS_VOL: return 6.8f;
+    case QS_BT: return 7.0f;
+    case QS_WIFI: return 7.4f;
+    case QS_POWER: return 5.4f;
+    case QS_BATT: return 7.2f;
+    default: return 7.0f;
+    }
+}
+
+static void bar_icon_bounds(int kind, float S, float *le, float *re)
+{
+    float lw = fmaxf(1.25f, S * 0.085f);
+    switch (kind) {
+    case QS_BRIGHT:
+        *le = *re = 0.84f * S + lw * 0.5f + 0.30f;
+        break;
+    case QS_VOL:
+        *le = 0.86f * S + 0.35f;
+        *re = 0.70f * S + lw * 0.5f + 0.25f;
+        break;
+    case QS_BT:
+        *le = *re = 0.50f * S + lw * 0.5f + 0.25f;
+        break;
+    case QS_WIFI:
+        *le = *re = 0.669f * 0.92f * S + lw * 0.5f + 0.35f;
+        break;
+    case QS_POWER:
+        *le = *re = 0.58f * S + lw * 0.5f + 0.25f;
+        break;
+    case QS_BATT:
+        *le = 0.86f * S + lw * 0.5f + 0.25f;
+        *re = 0.88f * S + 0.15f;
+        break;
+    default:
+        *le = *re = 0.70f * S + lw * 0.5f + 0.25f;
+        break;
+    }
+}
+
+static void draw_bar_highlight(float x0, float x1, float cy)
+{
+    if (x1 - x0 < 10.0f) {
+        float mid = (x0 + x1) * 0.5f;
+        x0 = mid - 5.0f;
+        x1 = mid + 5.0f;
+    }
+    float x = x0 - 0.6f, w = (x1 - x0) + 1.2f;
+    float y = cy - 8.2f, h = 16.4f, r = 5.2f;
+    gfx_rrect(x, y, w, h, r, C_HL, 255);
+    gfx_rrect_stroke(x + 0.5f, y + 0.5f, w - 1.0f, h - 1.0f, r - 0.5f, 1.0f, C_ACCENT, 220);
+}
+
+static float bar_cluster_width(const BarSlot *slots, int n, float scale, float gap, float batt_tw)
+{
+    float total = 0.0f;
+    for (int i = 0; i < n; i++) {
+        float S = bar_base_size(slots[i].kind) * scale;
+        float le, re;
+        bar_icon_bounds(slots[i].kind, S, &le, &re);
+        float w = le + re;
+        if (slots[i].kind == QS_BATT) w += 2.5f + batt_tw;
+        total += w;
+        if (i > 0) total += gap;
+    }
+    return total;
+}
+
 static void draw_status_icons(long long now)
 {
     (void)now;
@@ -1142,53 +1217,110 @@ static void draw_status_icons(long long now)
     uint16_t bcol = b->charging ? C_GREEN : (pct <= 15 ? C_RED : (pct <= 30 ? C_ORANGE : C_TEXT));
     char bp[16];
     snprintf(bp, sizeof(bp), "%d%%", pct);
-    float S = 7.2f;
-    const float item_w = 8.6f, gap = 2.4f;
-    float right_edge = 312.5f;
+    float batt_tw = (float)gfx_text_w(bp, 10.5f);
+
+    BarSlot slots[QS_TOTAL];
+    int n = 0;
     for (int oi = QS_TOTAL - 1; oi >= 0; oi--) {
         int id = cfg_bar_order[oi];
         if (!cfg_bar_on[oi] || id == QS_SETTINGS || id == QS_CLOCK) continue;
-        if (id == QS_BATT) {
-            float tw = (float)gfx_text_w(bp, 10.5f);
-            float bx = right_edge - tw - 3.0f - S * 0.88f;
-            if (g_bar_focus == QS_BATT) draw_qs_highlight(bx + S * 0.25f, 13.5f, 10.2f);
-            draw_text_cy((int)lroundf(right_edge), 13.5f, bp, 10.5f, bcol, 255, 2);
-            gfx_icon(IC_BATTERY, bx, 13.5f, S, bcol, 255);
-            float fillpct = pct / 100.0f;
-            if (fillpct > 0)
-                gfx_rrect(bx - 0.72f * S, 13.5f - 0.3f * S, 1.28f * S * fillpct, 0.6f * S, 0.5f, bcol, 255);
-            right_edge -= tw + 3.0f + S * 0.88f + S * 0.5f + gap;
-            continue;
+        slots[n].kind = id;
+        n++;
+    }
+    if (n == 0) return;
+
+    /* Keep the right cluster clear of the clock at every UI scale. */
+    float min_left = 150.0f;
+    if (bar_item_visible(QS_CLOCK)) {
+        struct tm tm;
+        sys_localtime(&tm);
+        char clk[16];
+        snprintf(clk, sizeof(clk), "%02d:%02d", tm.tm_hour, tm.tm_min);
+        float cw = (float)gfx_text_w(clk, 14.5f);
+        min_left = 165.0f + cw * 0.5f + 4.0f;
+    }
+    float max_width = 312.5f - min_left;
+    if (max_width < 36.0f) max_width = 36.0f;
+
+    float gap = 2.2f;
+    while (gap > 1.6f && bar_cluster_width(slots, n, 1.0f, gap, batt_tw) > max_width)
+        gap -= 0.1f;
+    float scale = 1.0f;
+    while (scale > 0.62f && bar_cluster_width(slots, n, scale, gap, batt_tw) > max_width)
+        scale -= 0.02f;
+
+    float cursor = 312.5f;
+    for (int i = 0; i < n; i++) {
+        BarSlot *sl = &slots[i];
+        float S = bar_base_size(sl->kind) * scale;
+        float le, re;
+        bar_icon_bounds(sl->kind, S, &le, &re);
+        sl->S = S;
+        if (sl->kind == QS_BATT) {
+            sl->tw = batt_tw;
+            sl->text_right = cursor;
+            float icon_right = cursor - batt_tw - 2.5f;
+            sl->cx = icon_right - re;
+            sl->left = sl->cx - le;
+            sl->right = cursor;
+            sl->hl_left = sl->cx - le;
+            sl->hl_right = icon_right;
+            cursor = sl->left - gap;
+        } else {
+            sl->tw = 0.0f;
+            sl->text_right = 0.0f;
+            sl->cx = cursor - re;
+            sl->left = sl->cx - le;
+            sl->right = cursor;
+            sl->hl_left = sl->left;
+            sl->hl_right = sl->right;
+            cursor = sl->left - gap;
         }
-        float cx = right_edge - item_w * 0.5f;
-        switch (id) {
+    }
+
+    /* Highlight is painted behind every glyph so it never covers neighbours. */
+    for (int i = 0; i < n; i++) {
+        const BarSlot *sl = &slots[i];
+        if (g_bar_focus != sl->kind) continue;
+        if (sl->kind == QS_BATT)
+            draw_bar_highlight(sl->left - 0.4f, sl->right + 0.4f, 13.5f);
+        else
+            draw_bar_highlight(sl->hl_left, sl->hl_right, 13.5f);
+    }
+
+    for (int i = 0; i < n; i++) {
+        const BarSlot *sl = &slots[i];
+        float cx = sl->cx, S = sl->S;
+        switch (sl->kind) {
         case QS_BRIGHT:
-            if (g_bar_focus == QS_BRIGHT) draw_qs_highlight(cx, 13.5f, 9.2f);
-            gfx_icon(IC_BRIGHT, cx, 13.5f, 7.0f, C_TEXT, 255);
+            gfx_icon(IC_BRIGHT, cx, 13.5f, S, C_TEXT, 255);
             break;
         case QS_VOL:
-            if (g_bar_focus == QS_VOL) draw_qs_highlight(cx, 13.5f, 9.0f);
-            if (g_s.vol > 0) gfx_icon(IC_SPEAKER, cx, 13.5f, 6.8f, C_TEXT, 255);
-            else gfx_icon(IC_SPEAKER_MUTE, cx, 13.5f, 6.8f, C_DIMMER, 255);
+            if (g_s.vol > 0) gfx_icon(IC_SPEAKER, cx, 13.5f, S, C_TEXT, 255);
+            else gfx_icon(IC_SPEAKER_MUTE, cx, 13.5f, S, C_DIMMER, 255);
             break;
         case QS_BT: {
             uint16_t btcol = (g_s.bt.present && g_s.bt.powered) ? C_TEXT : C_DIMMER;
-            if (g_bar_focus == QS_BT) draw_qs_highlight(cx, 13.5f, 9.0f);
-            gfx_icon(IC_BLUETOOTH, cx, 13.5f, 7.0f, btcol, 255);
+            gfx_icon(IC_BLUETOOTH, cx, 13.5f, S, btcol, 255);
             break;
         }
         case QS_WIFI: {
             uint16_t wcol = g_s.wifi_en ? C_TEXT : C_DIMMER;
-            if (g_bar_focus == QS_WIFI) draw_qs_highlight(cx, 14.0f, 9.0f);
-            gfx_icon(IC_WIFI, cx, 14.2f, 7.4f, wcol, 255);
+            gfx_icon(IC_WIFI, cx, 14.1f, S, wcol, 255);
             break;
         }
         case QS_POWER:
-            if (g_bar_focus == QS_POWER) draw_qs_highlight(cx, 13.5f, 6.2f);
-            gfx_icon(IC_POWER, cx, 13.5f, 5.4f, C_TEXT, 255);
+            gfx_icon(IC_POWER, cx, 13.5f, S, C_TEXT, 255);
+            break;
+        case QS_BATT: {
+            draw_text_cy((int)lroundf(sl->text_right), 13.5f, bp, 10.5f, bcol, 255, 2);
+            gfx_icon(IC_BATTERY, cx, 13.5f, S, bcol, 255);
+            float fillpct = pct / 100.0f;
+            if (fillpct > 0.0f)
+                gfx_rrect(cx - 0.72f * S, 13.5f - 0.3f * S, 1.28f * S * fillpct, 0.6f * S, 0.5f, bcol, 255);
             break;
         }
-        right_edge -= item_w + gap;
+        }
     }
 }
 
@@ -1198,6 +1330,15 @@ static void draw_topbar(const char *title, long long now)
     gfx_rrect_stroke(4.5f, 3.5f, 311.0f, 20.0f, 9.5f, 1.0f, C_BAR_EDGE, 170);
     int tx = 13;
     const float tcy = 13.5f;
+    int clock_vis = bar_item_visible(QS_CLOCK);
+    float clock_half = 0.0f;
+    if (clock_vis) {
+        struct tm tm;
+        sys_localtime(&tm);
+        char clk[16];
+        snprintf(clk, sizeof(clk), "%02d:%02d", tm.tm_hour, tm.tm_min);
+        clock_half = (float)gfx_text_w(clk, 14.5f) * 0.5f;
+    }
     if (bar_item_visible(QS_SETTINGS)) {
         if (g_bar_focus == QS_SETTINGS) {
             gfx_rrect(5.5f, 4.5f, 32.5f, 18.0f, 7.0f, C_HL, 255);
@@ -1208,7 +1349,7 @@ static void draw_topbar(const char *title, long long now)
         if (title && *title) {
             draw_text_cy(tx, tcy, " / ", 12.0f, C_DIMMER, 255, 0);
             tx += gfx_text_w(" / ", 12.0f);
-            int maxw = 147 - tx;
+            int maxw = (clock_vis ? (int)(165.0f - clock_half - 3.0f) : 147) - tx;
             if (maxw < 24) maxw = 24;
             draw_text_fit_cy(tx, tcy, title, 12.0f, (float)maxw, C_DIM, 255, 0);
         }
@@ -1290,8 +1431,6 @@ static void home_overlay_reset(void)
     g_app_menu_app = -1;
     g_bar_edit_open = 0;
     g_bar_edit_sel = 0;
-    g_pending_enter = 0;
-    g_pending_enter_consumed = 0;
     g_held_key = 0;
     g_held_count = 0;
 }
@@ -1693,7 +1832,7 @@ static void draw_app_menu(long long now)
         draw_text_fit_cy(79, ry + 7.3f, app_menu_label(i), 10.8f, w - 36, col, 255, 0);
     }
     Hint lh[] = { { IC_ARROW_UP, "", "" }, { IC_ARROW_DOWN, "", L("选择", "Select") } };
-    Hint rh[] = { { 0, "Enter", L("确认", "Confirm") }, { 0, "Esc", L("返回", "Back") } };
+    Hint rh[] = { { 0, "OK", L("确认", "Confirm") }, { 0, "Esc", L("返回", "Back") } };
     draw_bottom(lh, 2, rh, 2);
 }
 
@@ -1715,8 +1854,8 @@ static void render_home(long long now)
         draw_drawer_overlay(now);
         if (g_app_menu_open) { draw_app_menu(now); return; }
         Hint dl[] = { { IC_ARROW_UP, "", "" }, { IC_ARROW_DOWN, "", L("选择", "Select") },
-                      { 0, L("长按Enter", "Hold Enter"), L("管理", "Edit") } };
-        Hint dr[] = { { 0, "Enter", L("打开", "Open") }, { 0, "Esc", L("关闭", "Close") } };
+                      { 0, L("空格", "Space"), L("管理", "Edit") } };
+        Hint dr[] = { { 0, "OK", L("打开", "Open") }, { 0, "Esc", L("关闭", "Close") } };
         draw_bottom(dl, 3, dr, 2);
         return;
     }
@@ -1736,19 +1875,19 @@ static void render_home(long long now)
         gfx_reset_clip();
         if (qk == QS_BRIGHT || qk == QS_VOL) {
             Hint ql[] = { { IC_ARROW_LEFT, "", "" }, { IC_ARROW_RIGHT, "", L("调整", "Adjust") } };
-            Hint qr[] = { { 0, "Enter", L("完成", "Done") }, { 0, "Esc", L("返回", "Back") } };
+            Hint qr[] = { { 0, "OK", L("完成", "Done") }, { 0, "Esc", L("返回", "Back") } };
             draw_bottom(ql, 2, qr, 2);
         } else if (qk == QS_BATT) {
             Hint ql[] = { { IC_ARROW_UP, "", "" }, { IC_ARROW_DOWN, "", L("选择", "Select") } };
-            Hint qr[] = { { 0, "Enter", L("详情", "Info") }, { 0, "Esc", L("返回", "Back") } };
+            Hint qr[] = { { 0, "OK", L("详情", "Info") }, { 0, "Esc", L("返回", "Back") } };
             draw_bottom(ql, 2, qr, 2);
         } else if (qk == QS_CLOCK) {
             Hint ql[] = { { 0, "", "" } };
-            Hint qr[] = { { 0, "Enter", L("时间设置", "Time Info") }, { 0, "Esc", L("返回", "Back") } };
+            Hint qr[] = { { 0, "OK", L("时间设置", "Time Info") }, { 0, "Esc", L("返回", "Back") } };
             draw_bottom(ql, 0, qr, 2);
         } else {
             Hint ql[] = { { IC_ARROW_UP, "", "" }, { IC_ARROW_DOWN, "", L("选择", "Select") } };
-            Hint qr[] = { { 0, "Enter", L("确认", "Confirm") }, { 0, "Esc", L("返回", "Back") } };
+            Hint qr[] = { { 0, "OK", L("确认", "Confirm") }, { 0, "Esc", L("返回", "Back") } };
             draw_bottom(ql, 2, qr, 2);
         }
         return;
@@ -1833,7 +1972,7 @@ static void render_home(long long now)
         draw_text_fit_cy(160, 115.0f, nm, 16.0f, 300.0f, C_TEXT, 255, 1);
     } else if (n == 0 && !bar_mode) {
         draw_text_cy(160, 64.0f, L("滑动窗口为空", "Carousel is empty"), 14.0f, C_DIM, 255, 1);
-        draw_text_fit_cy(160, 86.0f, L("按 Down 打开抽屉，长按 Enter 添加应用", "Press Down for drawers, hold Enter to add apps"), 10.0f, 292.0f, C_DIMMER, 255, 1);
+        draw_text_fit_cy(160, 86.0f, L("按 Down 打开抽屉，按空格添加应用", "Press Down for drawers, press Space to add apps"), 10.0f, 292.0f, C_DIMMER, 255, 1);
     }
     /* dots */
     if (n > 1) {
@@ -1852,12 +1991,12 @@ static void render_home(long long now)
     if (g_app_menu_open) { draw_app_menu(now); return; }
     if (g_bar_focus) {
         Hint lh[] = { { IC_ARROW_LEFT, "", "" }, { IC_ARROW_RIGHT, "", L("选择", "Select") } };
-        Hint rh[] = { { 0, "Enter", L("快捷设置", "Quick") }, { 0, "Tab", L("首页", "Home") } };
+        Hint rh[] = { { 0, "OK", L("快捷设置", "Quick") }, { 0, "Tab", L("首页", "Home") } };
         draw_bottom(lh, 2, rh, 2);
     } else {
         Hint lh[] = { { IC_ARROW_LEFT, "", "" }, { IC_ARROW_RIGHT, "", L("选择", "Select") },
                       { IC_ARROW_DOWN, "", L("抽屉", "Drawer") } };
-        Hint rh[] = { { 0, L("长按", "Hold"), L("管理", "Edit") }, { 0, "Enter", L("打开", "Open") } };
+        Hint rh[] = { { 0, L("空格", "Space"), L("管理", "Edit") }, { 0, "OK", L("打开", "Open") } };
         draw_bottom(lh, 3, rh, 2);
     }
 }
@@ -2767,24 +2906,6 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
     long long now = sys_now_ms();
     if (press == 0) {
         if (code == g_held_key) { g_held_key = 0; g_held_count = 0; }
-        if ((code == 28 || code == 96) && g_pending_enter) {
-            int app = g_pending_enter_app;
-            int surf = g_pending_enter_surface;
-            int consumed = g_pending_enter_consumed;
-            g_pending_enter = 0; g_pending_enter_consumed = 0; g_pending_enter_app = -1;
-            if (!g_locked && !consumed && top()->kind == PAGE_HOME) {
-                if (surf == 1 && !g_drawer_open && !g_app_menu_open && !g_quick_kind && !g_bar_focus) {
-                    home_activate(app, now);
-                    return 1;
-                }
-                if (surf == 2 && g_drawer_open) {
-                    g_drawer_open = 0;
-                    home_activate(app, now);
-                    return 1;
-                }
-            }
-            return 1;
-        }
         return 1;
     }
     if (g_locked) {
@@ -2811,11 +2932,6 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
                           code == 14 || code == 111);
         if (repeatable) {
             g_held_key = code; g_held_t0 = now; g_held_next = now + (code == 1 ? 500 : 380); g_held_count = 0;
-        }
-        if (!(code == 28 || code == 96)) {
-            g_pending_enter = 0;
-            g_pending_enter_consumed = 0;
-            g_pending_enter_app = -1;
         }
     }
 
@@ -2934,12 +3050,19 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
                     return 1;
                 }
                 if (down && g_drawer_sel + 5 < n) { g_drawer_sel += 5; return 1; }
-                if (enter) {
-                    g_pending_enter = 1;
-                    g_pending_enter_surface = 2;
-                    g_pending_enter_app = g_draw_ids[g_drawer_sel];
-                    g_pending_enter_consumed = 0;
-                    g_pending_enter_t0 = now;
+                if (space && press == 1) {
+                    g_app_menu_app = g_draw_ids[g_drawer_sel];
+                    g_app_menu_sel = 0;
+                    g_app_menu_open = 1;
+                    g_drawer_open = 1;
+                    g_drawer_anim = 1.0f;
+                    audio_play(SND_SELECT);
+                    return 1;
+                }
+                if (enter && press == 1) {
+                    int app = g_draw_ids[g_drawer_sel];
+                    g_drawer_open = 0;
+                    home_activate(app, now);
                     return 1;
                 }
             }
@@ -3080,13 +3203,19 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
         }
         if (left) { car_move(-1, now); return 1; }
         if (right) { car_move(1, now); return 1; }
-        if (enter && g_car_n > 0) {
+        if (space && press == 1 && g_car_n > 0) {
             int selpos = clampi(g_home_sel, 0, g_car_n - 1);
-            g_pending_enter = 1;
-            g_pending_enter_surface = 1;
-            g_pending_enter_app = g_car_ids[selpos];
-            g_pending_enter_consumed = 0;
-            g_pending_enter_t0 = now;
+            g_app_menu_app = g_car_ids[selpos];
+            g_app_menu_sel = 0;
+            g_app_menu_open = 1;
+            g_bar_focus = 0;
+            g_quick_kind = 0;
+            audio_play(SND_SELECT);
+            return 1;
+        }
+        if (enter && press == 1 && g_car_n > 0) {
+            int selpos = clampi(g_home_sel, 0, g_car_n - 1);
+            home_activate(g_car_ids[selpos], now);
             return 1;
         }
         return 0;
@@ -3189,7 +3318,7 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
             snprintf(g_pending_ssid, sizeof(g_pending_ssid), "%s", w->ssid);
             if (w->secure) {
                 open_text(TXT_WIFI_PASS, L("输入密码", "Enter Password"), w->ssid, "",
-                          L("输入 Wi-Fi 密码后按 Enter 连接", "Enter password and press Enter"), now);
+                          L("输入 Wi-Fi 密码后按 OK 连接", "Enter password and press OK"), now);
             } else {
                 char s2[64];
                 snprintf(s2, sizeof(s2), "%s", w->ssid);
@@ -3349,30 +3478,6 @@ int app_tick(long long now)
         app_scan_ts = now;
         if (top()->kind == PAGE_HOME && !g_app_menu_open && apps_refresh_if_changed()) dirty = 1;
     }
-    /* long press Enter opens the app manager */
-    if (g_pending_enter && !g_pending_enter_consumed && now - g_pending_enter_t0 >= 600) {
-        int surf = g_pending_enter_surface;
-        int ok = (top()->kind == PAGE_HOME) && (surf == 1 || (surf == 2 && g_drawer_open));
-        if (ok) {
-            g_app_menu_app = g_pending_enter_app;
-            g_pending_enter = 0;
-            g_pending_enter_consumed = 0;
-            g_pending_enter_app = -1;
-            g_app_menu_sel = 0;
-            g_app_menu_open = 1;
-            if (surf == 2) {
-                g_drawer_open = 1;
-                g_drawer_anim = 1.0f;
-            } else {
-                g_drawer_open = 0;
-            }
-            g_bar_focus = 0;
-            g_quick_kind = 0;
-            g_quick_closing = 0;
-            g_quick_anim = 0.0f;
-            dirty = 1;
-        }
-    }
     /* key auto-repeat with acceleration */
     if (g_held_key && now >= g_held_next) {
         int c = g_held_key;
@@ -3404,11 +3509,6 @@ int app_poll_ms(long long now)
     float qtarget = (g_quick_kind && !g_quick_closing) ? 1.0f : 0.0f;
     if (fabsf(g_drawer_anim - dtarget) > 0.001f || fabsf(g_quick_anim - qtarget) > 0.001f ||
         (g_quick_closing && g_quick_kind)) return 16;
-    if (g_pending_enter && !g_pending_enter_consumed) {
-        long long rem = g_pending_enter_t0 + 600 - now;
-        if (rem < 1) rem = 1;
-        if (rem < next) next = rem;
-    }
     if (g_held_key) {
         long long rem = g_held_next - now;
         if (rem < 1) rem = 1;
@@ -3665,7 +3765,7 @@ static void render_cats(long long now)
     draw_kv_cy(146.0f, ly + 33.9f, L("系统", "System"), g_dev.os,   9.4f, 9.6f, 164.0f);
     draw_kv_cy(146.0f, ly + 45.2f, "IP",                ip,          9.4f, 9.6f, 164.0f);
     Hint lh[] = { { IC_ARROW_UP, "", "" }, { IC_ARROW_DOWN, "", L("选择", "Select") } };
-    Hint rh[] = { { 0, "Enter", L("进入", "Open") }, { 0, "Esc", L("返回", "Back") } };
+    Hint rh[] = { { 0, "OK", L("进入", "Open") }, { 0, "Esc", L("返回", "Back") } };
     draw_bottom(lh, 2, rh, 2);
 }
 
@@ -3812,7 +3912,7 @@ static void render_items(long long now)
         gfx_rrect(312.2f, ty, 2.2f, th, 1.1f, C_DIM, 220);
     }
     Hint lh[] = { { IC_ARROW_LEFT, "", "" }, { IC_ARROW_RIGHT, "", L("调整", "Adjust") } };
-    Hint rh[] = { { 0, "Enter", L("确定", "Select") }, { 0, "Esc", L("返回", "Back") } };
+    Hint rh[] = { { 0, "OK", L("确定", "Select") }, { 0, "Esc", L("返回", "Back") } };
     draw_bottom(lh, 2, rh, 2);
 }
 
@@ -3856,7 +3956,7 @@ static void render_choice(long long now)
         gfx_rrect(312.2f, ty, 2.2f, th, 1.1f, C_DIM, 220);
     }
     Hint lh[] = { { IC_ARROW_UP, "", "" }, { IC_ARROW_DOWN, "", L("选择", "Select") } };
-    Hint rh[] = { { 0, "Enter", L("确定", "OK") }, { 0, "Esc", L("返回", "Back") } };
+    Hint rh[] = { { 0, "OK", L("确定", "OK") }, { 0, "Esc", L("返回", "Back") } };
     draw_bottom(lh, 2, rh, 2);
 }
 
@@ -3900,7 +4000,7 @@ static void render_text(long long now)
         draw_text_cy(304, 130.0f, cc, 10.0f, C_DIMMER, 255, 2);
     }
     Hint lh[] = { { 0, "Esc", L("取消", "Cancel") } };
-    Hint rh[] = { { 0, "Enter", L("确认", "Confirm") } };
+    Hint rh[] = { { 0, "OK", L("确认", "Confirm") } };
     draw_bottom(lh, 1, rh, 1);
 }
 
@@ -3996,7 +4096,7 @@ static void render_wifi(long long now)
         gfx_rrect(311.0f, ty, 2.4f, th, 1.2f, C_DIM, 220);
     }
     Hint lh[] = { { IC_ARROW_UP, "", "" }, { IC_ARROW_DOWN, "", L("选择", "Select") } };
-    Hint rh[] = { { 0, "Enter", L("连接", "Connect") }, { 0, "Esc", L("返回", "Back") } };
+    Hint rh[] = { { 0, "OK", L("连接", "Connect") }, { 0, "Esc", L("返回", "Back") } };
     draw_bottom(lh, 2, rh, 2);
 }
 
@@ -4041,7 +4141,7 @@ static void render_bt(long long now)
         gfx_rrect(312.2f, ty, 2.2f, th, 1.1f, C_DIM, 220);
     }
     Hint lh[] = { { IC_ARROW_UP, "", "" }, { IC_ARROW_DOWN, "", L("选择", "Select") } };
-    Hint rh[] = { { 0, "Enter", L("连接", "Connect") }, { 0, "Esc", L("返回", "Back") } };
+    Hint rh[] = { { 0, "OK", L("连接", "Connect") }, { 0, "Esc", L("返回", "Back") } };
     draw_bottom(lh, 2, rh, 2);
 }
 
@@ -4075,7 +4175,7 @@ static void render_timeset(long long now)
         }
     }
     Hint lh[] = { { IC_ARROW_UP, "", "" }, { IC_ARROW_DOWN, "", L("选择", "Field") }, { IC_ARROW_LEFT, "", "" }, { IC_ARROW_RIGHT, "", L("调整", "Adjust") } };
-    Hint rh[] = { { 0, "Enter", L("下一步", "Next") }, { 0, "Esc", L("返回", "Back") } };
+    Hint rh[] = { { 0, "OK", L("下一步", "Next") }, { 0, "Esc", L("返回", "Back") } };
     draw_bottom(lh, 4, rh, 2);
 }
 
@@ -4115,7 +4215,7 @@ static void render_confirm(long long now)
     gfx_rrect_stroke(bx1 + 0.5f, by + 0.5f, bw - 1, bh - 1, 7.5f, 1.2f, p->sel == 1 ? cfill : C_CARD_EDGE, 255);
     draw_text_cy((int)(bx1 + bw * 0.5f), by + bh * 0.5f, br, 12.5f, C_TEXT, 255, 1);
     Hint lh[] = { { IC_ARROW_LEFT, "", "" }, { IC_ARROW_RIGHT, "", L("选择", "Select") } };
-    Hint rh[] = { { 0, "Enter", L("确定", "OK") }, { 0, "Esc", L("取消", "Cancel") } };
+    Hint rh[] = { { 0, "OK", L("确定", "OK") }, { 0, "Esc", L("取消", "Cancel") } };
     draw_bottom(lh, 2, rh, 2);
 }
 
@@ -4142,7 +4242,7 @@ static void render_lock(long long now)
     }
     draw_text_cy(160, 93.0f, date, 12.0f, C_DIM, 255, 1);
     if (g_lock_awake) {
-        draw_text_cy(160, 130.0f, L("按 Enter 解锁", "Press Enter to unlock"), 11.5f, C_ACCENT, 255, 1);
+        draw_text_cy(160, 130.0f, L("按 OK 解锁", "Press OK to unlock"), 11.5f, C_ACCENT, 255, 1);
     }
     draw_text_cy(160, 155.0f, "ZERO", 10.5f, C_YELLOW, 180, 1);
 }
@@ -4282,7 +4382,7 @@ int app_sim_screen(const char *name)
     if (!strcmp(name, "wifipass")) {
         Page p = {0}; p.kind = PAGE_WIFI; push_page(&p);
         g_wifi_sel = 0; wifi_reload();
-        open_text(TXT_WIFI_PASS, L("输入密码", "Enter Password"), "BM_WIFI_2.4G", "abcd", L("输入 Wi-Fi 密码后按 Enter 连接", "Enter password and press Enter"), now);
+        open_text(TXT_WIFI_PASS, L("输入密码", "Enter Password"), "BM_WIFI_2.4G", "abcd", L("输入 Wi-Fi 密码后按 OK 连接", "Enter password and press OK"), now);
         return 1;
     }
     if (!strcmp(name, "bt")) {
