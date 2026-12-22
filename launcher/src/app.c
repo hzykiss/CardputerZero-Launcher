@@ -28,8 +28,6 @@ typedef struct {
     int is_settings;
     GfxImage *big;
     GfxImage *small;
-    int hidden;
-    int fav;
 } AppEntry;
 
 static AppEntry g_apps[MAX_APPS];
@@ -714,35 +712,72 @@ static int car_index_of(int app_idx)
     return -1;
 }
 
+/* The drawer always exposes every installed application in registry order.
+ * Only the home carousel is user-curated (add / remove / reorder). */
 static void rebuild_drawer(void)
 {
     g_draw_n = 0;
-    /* favorites first (in carousel order), then remaining apps */
-    for (int pass = 0; pass < 2; pass++) {
-        for (int i = 0; i < g_car_n; i++) {
-            int ai = g_car_ids[i];
-            if (ai < 0 || ai >= g_app_n || g_apps[ai].hidden) continue;
-            if ((pass == 0) == (g_apps[ai].fav != 0)) g_draw_ids[g_draw_n++] = ai;
-        }
-    }
+    for (int i = 0; i < g_app_n && g_draw_n < MAX_APPS; i++) g_draw_ids[g_draw_n++] = i;
     if (g_drawer_sel >= g_draw_n) g_drawer_sel = g_draw_n > 0 ? g_draw_n - 1 : 0;
+    if (g_drawer_sel < 0) g_drawer_sel = 0;
+}
+
+/* Persist by .desktop key rather than array index so installing/removing
+ * Store packages never silently remaps the curated carousel. */
+static const char *app_storage_key(const AppEntry *a)
+{
+    return a->file[0] ? a->file : a->name;
+}
+
+static int app_by_key(const char *key)
+{
+    if (!key || !key[0]) return -1;
+    for (int i = 0; i < g_app_n; i++) if (strcmp(app_storage_key(&g_apps[i]), key) == 0) return i;
+    return -1;
+}
+
+static void apps_append_key(char *data, size_t cap, size_t *len, int first, const char *key)
+{
+    if (*len >= cap) return;
+    *len += (size_t)snprintf(data + *len, cap - *len, "%s%s", first ? "" : ",", key);
 }
 
 static void apps_state_save(void)
 {
-    char path[512], data[4096];
+    char path[512], data[8192];
     apps_cfg_path(path, sizeof(path));
     size_t len = 0;
-    len += (size_t)snprintf(data + len, sizeof(data) - len, "car=");
-    for (int i = 0; i < g_car_n; i++) len += (size_t)snprintf(data + len, sizeof(data) - len, "%s%d", i ? "," : "", g_car_ids[i]);
-    len += (size_t)snprintf(data + len, sizeof(data) - len, "\nfav=");
-    int first = 1;
-    for (int i = 0; i < g_app_n; i++) if (g_apps[i].fav) { len += (size_t)snprintf(data + len, sizeof(data) - len, "%s%d", first ? "" : ",", i); first = 0; }
-    len += (size_t)snprintf(data + len, sizeof(data) - len, "\nhide=");
-    first = 1;
-    for (int i = 0; i < g_app_n; i++) if (g_apps[i].hidden) { len += (size_t)snprintf(data + len, sizeof(data) - len, "%s%d", first ? "" : ",", i); first = 0; }
+    data[0] = 0;
+    len += (size_t)snprintf(data + len, sizeof(data) - len, "car_ids=");
+    for (int i = 0; i < g_car_n && len < sizeof(data); i++)
+        apps_append_key(data, sizeof(data), &len, i == 0, app_storage_key(&g_apps[g_car_ids[i]]));
+    len += (size_t)snprintf(data + len, sizeof(data) - len, "\nknown_ids=");
+    for (int i = 0; i < g_app_n && len < sizeof(data); i++)
+        apps_append_key(data, sizeof(data), &len, i == 0, app_storage_key(&g_apps[i]));
     len += (size_t)snprintf(data + len, sizeof(data) - len, "\n");
     sys_write_file(path, data);
+}
+
+static void parse_key_list(const char *v, int *out, int max, int *n)
+{
+    *n = 0;
+    while (v && *v && *n < max) {
+        while (*v == ' ' || *v == '\t' || *v == ',' || *v == '\r') v++;
+        if (!*v) break;
+        const char *st = v;
+        while (*v && *v != ',' && *v != ' ' && *v != '\t' && *v != '\r') v++;
+        char key[64];
+        size_t len = (size_t)(v - st);
+        if (len >= sizeof(key)) len = sizeof(key) - 1;
+        memcpy(key, st, len);
+        key[len] = 0;
+        int ai = app_by_key(key);
+        if (ai >= 0) {
+            int dup = 0;
+            for (int i = 0; i < *n; i++) if (out[i] == ai) dup = 1;
+            if (!dup) out[(*n)++] = ai;
+        }
+    }
 }
 
 static void parse_idx_list(const char *v, int *out, int max, int *n)
@@ -765,15 +800,14 @@ static void parse_idx_list(const char *v, int *out, int max, int *n)
 
 static void apps_state_load(void)
 {
+    /* Default before any config: drawer and carousel both contain all apps. */
     g_car_n = 0;
-    for (int i = 0; i < g_app_n; i++) {
-        g_apps[i].hidden = 0;
-        g_apps[i].fav = 0;
-        g_car_ids[g_car_n++] = i;
-    }
-    char path[512], buf[4096];
+    for (int i = 0; i < g_app_n; i++) g_car_ids[g_car_n++] = i;
+
+    char path[512], buf[8192];
     apps_cfg_path(path, sizeof(path));
-    int got_car = 0;
+    int have_car = 0, have_known = 0, legacy_car = 0;
+    int known[MAX_APPS], kn = 0;
     if (sys_read_file(path, buf, sizeof(buf)) >= 0) {
         char *save = NULL;
         for (char *line = strtok_r(buf, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
@@ -782,38 +816,45 @@ static void apps_state_load(void)
             if (!eq) continue;
             *eq = 0;
             char *v = eq + 1;
-            if (strcmp(line, "car") == 0) {
+            if (strcmp(line, "car_ids") == 0) {
+                int tmp[MAX_APPS], tn = 0;
+                parse_key_list(v, tmp, MAX_APPS, &tn);
+                g_car_n = tn;
+                for (int i = 0; i < tn; i++) g_car_ids[i] = tmp[i];
+                have_car = 1;
+                legacy_car = 0;
+            } else if (strcmp(line, "car") == 0) {
                 int tmp[MAX_APPS], tn = 0;
                 parse_idx_list(v, tmp, MAX_APPS, &tn);
-                if (tn > 0) {
-                    g_car_n = tn;
-                    for (int i = 0; i < tn; i++) g_car_ids[i] = tmp[i];
-                    got_car = 1;
-                }
-            } else if (strcmp(line, "fav") == 0) {
-                int tmp[MAX_APPS], tn = 0;
-                parse_idx_list(v, tmp, MAX_APPS, &tn);
-                for (int i = 0; i < tn; i++) g_apps[tmp[i]].fav = 1;
-            } else if (strcmp(line, "hide") == 0) {
-                int tmp[MAX_APPS], tn = 0;
-                parse_idx_list(v, tmp, MAX_APPS, &tn);
-                for (int i = 0; i < tn; i++) g_apps[tmp[i]].hidden = 1;
+                g_car_n = tn;
+                for (int i = 0; i < tn; i++) g_car_ids[i] = tmp[i];
+                have_car = 1;
+                legacy_car = 1;
+            } else if (strcmp(line, "known_ids") == 0) {
+                parse_key_list(v, known, MAX_APPS, &kn);
+                have_known = 1;
             }
+            /* Older fav=/hide= keys are intentionally ignored: hidden apps
+             * were never supposed to disappear from the drawer. */
         }
     }
-    (void)got_car;
-    /* append any non-hidden apps absent from a loaded carousel order */
-    for (int i = 0; i < g_app_n; i++) {
-        if (g_apps[i].hidden) continue;
-        if (car_index_of(i) < 0 && g_car_n < MAX_APPS) g_car_ids[g_car_n++] = i;
+
+    if (have_car) {
+        /* New installs (not present in the last saved known set) are appended
+         * to the carousel once. Explicitly removed apps stay removed. */
+        for (int i = 0; i < g_app_n && g_car_n < MAX_APPS; i++) {
+            if (car_index_of(i) >= 0) continue;
+            int is_new = 1;
+            if (have_known && !legacy_car) {
+                int seen = 0;
+                for (int k = 0; k < kn; k++) if (known[k] == i) { seen = 1; break; }
+                is_new = !seen;
+            }
+            if (is_new) g_car_ids[g_car_n++] = i;
+        }
     }
-    /* drop hidden apps from carousel */
-    int w = 0;
-    for (int i = 0; i < g_car_n; i++) if (!g_apps[g_car_ids[i]].hidden) g_car_ids[w++] = g_car_ids[i];
-    g_car_n = w;
-    if (g_car_n == 0 && g_app_n > 0) {
-        g_apps[0].hidden = 0;
-        g_car_ids[g_car_n++] = 0;
+    if (g_car_n <= 0) {
+        g_car_n = 0;
     }
     rebuild_drawer();
 }
@@ -839,7 +880,7 @@ static long long apps_fs_sig(void)
 }
 
 /* Store / USB installs drop a new .desktop file into one of the app dirs.
- * Reload the registry while keeping the user's saved carousel/favorites. */
+ * Reload the registry while keeping the user's curated carousel. */
 static int apps_refresh_if_changed(void)
 {
     long long sig = apps_fs_sig();
@@ -851,19 +892,13 @@ static int apps_refresh_if_changed(void)
     if (g_car_n <= 0) {
         g_home_sel = 0; g_home_target = 0; g_car_pos = 0; g_car_start = 0; g_car_anim = 0; g_car_vel = 0;
     } else {
-        g_home_sel = ((g_home_sel % g_car_n) + g_car_n) % g_car_n;
-        if (g_home_target < 0 || g_home_target >= g_car_n) g_home_target = g_home_sel;
+        if (g_home_target < 0 || g_home_target >= g_car_n) g_home_target = g_car_n - 1;
+        g_home_sel = g_home_target;
         if (g_car_pos < 0 || g_car_pos >= (float)g_car_n) g_car_pos = (float)g_home_sel;
     }
     if (g_drawer_sel >= g_draw_n) g_drawer_sel = g_draw_n > 0 ? g_draw_n - 1 : 0;
+    if (g_app_menu_app >= g_app_n) g_app_menu_app = -1;
     return 1;
-}
-
-static int hidden_count(void)
-{
-    int c = 0;
-    for (int i = 0; i < g_app_n; i++) if (g_apps[i].hidden) c++;
-    return c;
 }
 
 static void carousel_remove(int app_idx)
@@ -872,34 +907,82 @@ static void carousel_remove(int app_idx)
     if (at < 0) return;
     for (int i = at; i + 1 < g_car_n; i++) g_car_ids[i] = g_car_ids[i + 1];
     g_car_n--;
-    if (g_home_target >= g_car_n) g_home_target = g_car_n > 0 ? g_car_n - 1 : 0;
-    if (g_car_pos >= (float)g_car_n) g_car_pos = (float)(g_car_n > 0 ? g_car_n - 1 : 0);
+    if (g_car_n <= 0) {
+        g_car_n = 0;
+        g_home_target = 0;
+        g_home_sel = 0;
+        g_car_pos = 0;
+        g_car_start = 0;
+        g_car_anim = 0;
+        g_car_vel = 0;
+        return;
+    }
+    if (g_home_target > at) g_home_target--;
+    if (g_home_target >= g_car_n) g_home_target = g_car_n - 1;
+    if (g_home_target < 0) g_home_target = 0;
+    g_home_sel = g_home_target;
+    if (g_car_pos > (float)at) g_car_pos -= 1.0f;
+    if (g_car_pos < 0) g_car_pos = 0;
+    if (g_car_pos >= (float)g_car_n) g_car_pos = (float)(g_car_n - 1);
+    if (g_car_start >= (float)g_car_n) g_car_start = (float)(g_car_n - 1);
 }
 
 static void carousel_ensure(int app_idx)
 {
-    if (car_index_of(app_idx) < 0 && g_car_n < MAX_APPS) g_car_ids[g_car_n++] = app_idx;
+    if (app_idx < 0 || app_idx >= g_app_n) return;
+    if (car_index_of(app_idx) < 0 && g_car_n < MAX_APPS) {
+        int was_empty = (g_car_n == 0);
+        g_car_ids[g_car_n++] = app_idx;
+        if (was_empty) { g_home_target = 0; g_home_sel = 0; g_car_pos = 0; g_car_start = 0; g_car_anim = 0; g_car_vel = 0; }
+    }
 }
 
-static void carousel_move(int app_idx, int dir)
+/* Swap with neighbor. Returns 1 if moved. */
+static int carousel_move(int app_idx, int dir)
 {
-    carousel_ensure(app_idx);
     int at = car_index_of(app_idx);
+    if (at < 0) return 0;
     int to = at + dir;
-    if (at < 0 || to < 0 || to >= g_car_n) return;
-    int t = g_car_ids[at]; g_car_ids[at] = g_car_ids[to]; g_car_ids[to] = t;
-    if (g_home_sel == at) g_home_target = to;
-    else if (g_home_sel == to) g_home_target = at;
+    if (to < 0 || to >= g_car_n) return 0;
+    int t = g_car_ids[at];
+    g_car_ids[at] = g_car_ids[to];
+    g_car_ids[to] = t;
+    int target = g_home_target;
+    if (target == at) g_home_target = to;
+    else if (target == to) g_home_target = at;
+    if (g_home_target < 0) g_home_target = 0;
+    if (g_home_target >= g_car_n) g_home_target = g_car_n - 1;
+    if (g_home_target != target) {
+        g_home_sel = g_home_target;
+        g_car_pos = (float)g_home_target;
+        g_car_start = (float)g_home_target;
+        g_car_anim = 0;
+        g_car_vel = 0;
+    }
+    return 1;
 }
 
 static void home_activate(int idx, long long now);
-static int app_menu_count(void) { return hidden_count() > 0 ? 7 : 6; }
+static int app_menu_count(void) { return 4; }
+
+static int app_menu_enabled(int i)
+{
+    if (i == 2 || i == 3) return g_app_menu_app >= 0 && car_index_of(g_app_menu_app) >= 0;
+    return 1;
+}
+
 static const char *app_menu_label(int i)
 {
-    static const char *zh[] = { "打开", "收藏/取消收藏", "加入/移出轮播", "左移排序", "右移排序", "从抽屉隐藏", "恢复隐藏应用" };
-    static const char *en[] = { "Open", "Toggle Favorite", "Toggle Carousel", "Move Left", "Move Right", "Hide from Drawer", "Restore Hidden" };
-    if (i < 0 || i > 6) i = 0;
-    return cfg_lang ? en[i] : zh[i];
+    int ai = g_app_menu_app;
+    int in_car = (ai >= 0 && ai < g_app_n && car_index_of(ai) >= 0);
+    switch (i) {
+    case 0: return L("打开", "Open");
+    case 1: return in_car ? L("移出滑动窗口", "Remove from Carousel")
+                          : L("加入滑动窗口", "Add to Carousel");
+    case 2: return L("左移排序", "Move Left in Carousel");
+    case 3: return L("右移排序", "Move Right in Carousel");
+    default: return "";
+    }
 }
 
 static void app_menu_perform(int i, long long now)
@@ -911,50 +994,35 @@ static void app_menu_perform(int i, long long now)
         g_app_menu_open = 0;
         home_activate(ai, now);
         break;
-    case 1:
-        g_apps[ai].fav = !g_apps[ai].fav;
-        apps_state_save();
-        rebuild_drawer();
-        break;
-    case 2: {
+    case 1: {
         int at = car_index_of(ai);
         if (at >= 0) {
-            if (g_car_n > 1) carousel_remove(ai);
-            else toast_set(now, "%s", L("轮播至少保留一个应用", "Keep at least one app"));
+            carousel_remove(ai);
+            toast_set(now, "%s", L("已移出滑动窗口", "Removed from carousel"));
         } else {
-            if (g_apps[ai].hidden) g_apps[ai].hidden = 0;
             carousel_ensure(ai);
+            toast_set(now, "%s", L("已加入滑动窗口", "Added to carousel"));
         }
         apps_state_save();
         rebuild_drawer();
         break;
     }
-    case 3: carousel_move(ai, -1); apps_state_save(); rebuild_drawer(); break;
-    case 4: carousel_move(ai, +1); apps_state_save(); rebuild_drawer(); break;
-    case 5:
-        g_apps[ai].hidden = 1;
-        g_apps[ai].fav = 0;
-        carousel_remove(ai);
-        if (g_car_n == 0 && g_app_n > 1) {
-            for (int k = 0; k < g_app_n; k++) if (!g_apps[k].hidden) { g_apps[k].hidden = 0; g_car_ids[g_car_n++] = k; break; }
+    case 2:
+    case 3: {
+        int dir = (i == 2) ? -1 : +1;
+        if (car_index_of(ai) < 0) {
+            audio_play(SND_BLOCKED);
+            toast_set(now, "%s", L("请先加入滑动窗口", "Add to carousel first"));
+            break;
         }
-        apps_state_save();
-        rebuild_drawer();
-        g_app_menu_open = 0;
-        toast_set(now, "%s", L("已从抽屉隐藏", "Hidden from drawer"));
-        break;
-    case 6:
-        for (int k = 0; k < g_app_n; k++) {
-            if (g_apps[k].hidden) {
-                g_apps[k].hidden = 0;
-                carousel_ensure(k);
-            }
+        if (carousel_move(ai, dir)) {
+            apps_state_save();
+            rebuild_drawer();
+        } else {
+            audio_play(SND_BLOCKED);
         }
-        apps_state_save();
-        rebuild_drawer();
-        g_app_menu_open = 0;
-        toast_set(now, "%s", L("已恢复隐藏应用", "Hidden apps restored"));
         break;
+    }
     }
 }
 
@@ -1545,7 +1613,7 @@ static void draw_bar_edit(void)
                      on ? C_ACCENT : C_DIMMER, 255, 2);
     }
     draw_text_fit_cy(x + w * 0.5f, 154.0f,
-                     L("↑↓ 选择 · Enter 显隐 · ←→ 移动 · Esc 完成", "↑↓ Select · Enter Show/Hide · ←→ Move · Esc Done"),
+                     L("↑↓ 选择 · 空格 显隐 · ←→ 移动 · Esc 完成", "↑↓ Select · Space Show/Hide · ←→ Move · Esc Done"),
                      8.8f, w - 26.0f, C_DIM, 255, 1);
 }
 
@@ -1598,7 +1666,6 @@ static void draw_drawer_overlay(long long now)
         float isz = 27.0f;
         if (im) draw_app_icon(im, cx - isz * 0.5f, ry + 3.0f, isz, isz, 255);
         else gfx_rrect(cx - 13.5f, ry + 3.0f, 27.0f, 27.0f, 5.0f, C_HL, 255);
-        if (a->fav) draw_text_cy((int)(cx + 15.0f), ry + 10.0f, "★", 7.4f, C_YELLOW, 245, 0);
         draw_text_fit_cy((int)cx, ry + 36.2f, app_display_name(a), 9.5f, 53.0f,
                          is_sel ? C_TEXT : C_DIM, 255, 1);
     }
@@ -1609,12 +1676,12 @@ static void draw_app_menu(long long now)
     (void)now;
     if (!g_app_menu_open || g_app_menu_app < 0 || g_app_menu_app >= g_app_n) return;
     gfx_blend_rect_rgb(0, 0, FB_W, FB_H, RGB565(3, 6, 12), 170);
-    float x = 64, y = 14, w = 192, h = 146;
+    int n = app_menu_count();
+    float x = 64, w = 192, h = 35.0f + (float)n * 16.4f, y = 20.0f;
     gfx_rrect(x, y, w, h, 11, C_CARD, 255);
     gfx_rrect_stroke(x + 0.5f, y + 0.5f, w - 1.0f, h - 1.0f, 10.5f, 1.2f, C_ACCENT, 230);
     draw_text_fit_cy(160, y + 13.0f, app_display_name(&g_apps[g_app_menu_app]), 11.8f, w - 28, C_TEXT, 255, 1);
     gfx_line(x + 10, y + 23.0f, x + w - 10, y + 23.0f, 1.0f, C_CARD_EDGE, 200);
-    int n = app_menu_count();
     for (int i = 0; i < n; i++) {
         float ry = y + 27.0f + i * 16.4f;
         int sel = (i == g_app_menu_sel);
@@ -1622,7 +1689,8 @@ static void draw_app_menu(long long now)
             gfx_rrect(x + 7, ry, w - 14, 14.6f, 5.0f, C_HL, 255);
             gfx_rrect_stroke(x + 7.5f, ry + 0.5f, w - 15, 13.6f, 4.5f, 1.0f, C_ACCENT, 220);
         }
-        draw_text_fit_cy(79, ry + 7.3f, app_menu_label(i), 10.8f, w - 36, sel ? C_TEXT : C_DIM, 255, 0);
+        uint16_t col = !app_menu_enabled(i) ? C_DIMMER : (sel ? C_TEXT : C_DIM);
+        draw_text_fit_cy(79, ry + 7.3f, app_menu_label(i), 10.8f, w - 36, col, 255, 0);
     }
     Hint lh[] = { { IC_ARROW_UP, "", "" }, { IC_ARROW_DOWN, "", L("选择", "Select") } };
     Hint rh[] = { { 0, "Enter", L("确认", "Confirm") }, { 0, "Esc", L("返回", "Back") } };
@@ -1646,9 +1714,10 @@ static void render_home(long long now)
     if (g_drawer_open || g_drawer_anim > 0.01f) {
         draw_drawer_overlay(now);
         if (g_app_menu_open) { draw_app_menu(now); return; }
-        Hint dl[] = { { IC_ARROW_UP, "", "" }, { IC_ARROW_DOWN, "", L("选择", "Select") } };
+        Hint dl[] = { { IC_ARROW_UP, "", "" }, { IC_ARROW_DOWN, "", L("选择", "Select") },
+                      { 0, L("长按Enter", "Hold Enter"), L("管理", "Edit") } };
         Hint dr[] = { { 0, "Enter", L("打开", "Open") }, { 0, "Esc", L("关闭", "Close") } };
-        draw_bottom(dl, 2, dr, 2);
+        draw_bottom(dl, 3, dr, 2);
         return;
     }
     if (g_quick_kind) {
@@ -1756,16 +1825,15 @@ static void render_home(long long now)
         if (!im) im = a->small ? a->small : a->big;
         if (im) draw_app_icon(im, cx - isz * 0.5f, cy - isz * 0.5f, isz, isz, alpha);
         else gfx_rrect(cx - isz * 0.5f + 3, cy - isz * 0.5f + 3, isz - 6, isz - 6, 6, C_HL, alpha);
-        if (a->fav && selected) draw_text_cy((int)(cx + half - 8.0f), cy - half + 8.0f, "★", 7.0f, C_YELLOW, alpha, 0);
     }
     /* label */
     if (n > 0 && !bar_mode) {
         const AppEntry *selapp = &g_apps[g_car_ids[g_home_sel]];
         const char *nm = app_display_name(selapp);
-        char lbuf[128];
-        if (selapp->fav) snprintf(lbuf, sizeof(lbuf), "★ %s", nm);
-        else snprintf(lbuf, sizeof(lbuf), "%s", nm);
-        draw_text_fit_cy(160, 115.0f, lbuf, 16.0f, 300.0f, C_TEXT, 255, 1);
+        draw_text_fit_cy(160, 115.0f, nm, 16.0f, 300.0f, C_TEXT, 255, 1);
+    } else if (n == 0 && !bar_mode) {
+        draw_text_cy(160, 64.0f, L("滑动窗口为空", "Carousel is empty"), 14.0f, C_DIM, 255, 1);
+        draw_text_fit_cy(160, 86.0f, L("按 Down 打开抽屉，长按 Enter 添加应用", "Press Down for drawers, hold Enter to add apps"), 10.0f, 292.0f, C_DIMMER, 255, 1);
     }
     /* dots */
     if (n > 1) {
@@ -1789,7 +1857,7 @@ static void render_home(long long now)
     } else {
         Hint lh[] = { { IC_ARROW_LEFT, "", "" }, { IC_ARROW_RIGHT, "", L("选择", "Select") },
                       { IC_ARROW_DOWN, "", L("抽屉", "Drawer") } };
-        Hint rh[] = { { 0, "Enter", L("打开", "Open") }, { 0, cfg_tab_bar ? "Tab" : "Up", L("顶栏", "Top Bar") } };
+        Hint rh[] = { { 0, L("长按", "Hold"), L("管理", "Edit") }, { 0, "Enter", L("打开", "Open") } };
         draw_bottom(lh, 3, rh, 2);
     }
 }
@@ -2795,6 +2863,7 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
     int esc = (code == 1);
     int back = (code == 14);
     int tab = (code == 15);
+    int space = (code == 57);
     int sym = (code == 127); /* KEY_COMPOSE: physical SYM key */
 
     /* Official launcher cues: switch.wav for movement, enter.wav for
@@ -2812,13 +2881,14 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
             if (down) { g_bar_edit_sel = (g_bar_edit_sel + 1) % QS_TOTAL; return 1; }
             if (left) { bar_edit_move(-1); return 1; }
             if (right) { bar_edit_move(1); return 1; }
-            if (enter && press == 1) {
+            if (space && press == 1) {
                 int id = cfg_bar_order[g_bar_edit_sel];
                 if (id == QS_SETTINGS || id == QS_CLOCK) {
                     audio_play(SND_BLOCKED);
                 } else {
                     cfg_bar_on[g_bar_edit_sel] = !cfg_bar_on[g_bar_edit_sel];
                     cfg_save();
+                    audio_play(SND_SELECT);
                 }
                 return 1;
             }
@@ -3290,7 +3360,12 @@ int app_tick(long long now)
             g_pending_enter_app = -1;
             g_app_menu_sel = 0;
             g_app_menu_open = 1;
-            g_drawer_open = 0;
+            if (surf == 2) {
+                g_drawer_open = 1;
+                g_drawer_anim = 1.0f;
+            } else {
+                g_drawer_open = 0;
+            }
             g_bar_focus = 0;
             g_quick_kind = 0;
             g_quick_closing = 0;
