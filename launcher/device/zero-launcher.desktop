@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Cardputer Zero Launcher
+Comment=High performance native framebuffer launcher
+Exec=/usr/local/bin/zero-launcher
+Type=Application
+DesktopNames=zero-launcher

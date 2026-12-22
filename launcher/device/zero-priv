@@ -1,0 +1,71 @@
+#!/usr/bin/python3
+"""Privileged helper for the Cardputer Zero launcher (whitelisted operations only)."""
+import os
+import re
+import struct
+import subprocess
+import sys
+import time
+
+
+def run(*args):
+    try:
+        return subprocess.call(list(args))
+    except Exception:
+        return 127
+
+
+def main():
+    if len(sys.argv) < 2:
+        return 2
+    cmd = sys.argv[1]
+    if cmd == "wifi" and len(sys.argv) == 3 and sys.argv[2] in ("on", "off"):
+        return 0 if run("/usr/bin/nmcli", "radio", "wifi", sys.argv[2]) == 0 else 1
+    if cmd == "bluetooth" and len(sys.argv) == 3 and sys.argv[2] in ("on", "off"):
+        on = sys.argv[2] == "on"
+        try:
+            with open("/dev/rfkill", "wb", buffering=0) as f:
+                f.write(struct.pack("<IBBBB", 0, 2, 3, 0 if on else 1, 0))
+        except Exception:
+            pass
+        if on:
+            time.sleep(0.3)
+            return 0 if run("/usr/bin/bluetoothctl", "power", "on") == 0 else 1
+        return 0 if run("/usr/bin/bluetoothctl", "power", "off") == 0 else 1
+    if cmd == "ntp" and len(sys.argv) == 3 and sys.argv[2] in ("on", "off"):
+        return 0 if run("/usr/bin/timedatectl", "set-ntp", "true" if sys.argv[2] == "on" else "false") == 0 else 1
+    if cmd == "settime" and len(sys.argv) == 3:
+        val = sys.argv[2]
+        if not re.match(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$", val):
+            return 2
+        run("/usr/bin/timedatectl", "set-ntp", "false")
+        return 0 if run("/usr/bin/timedatectl", "set-time", val) == 0 else 1
+    if cmd == "display-prepare" and len(sys.argv) == 2:
+        # The stock splash daemon keeps DRM master until the official APPLaunch
+        # path starts; our replacement must release it itself.
+        run("/usr/bin/systemctl", "stop", "fb_load.service")
+        time.sleep(0.08)
+        for path, val in (("/sys/class/graphics/fb0/blank", "0"),
+                          ("/sys/class/graphics/fbcon/cursor_blink", "0")):
+            try:
+                with open(path, "w") as f:
+                    f.write(val)
+            except Exception:
+                pass
+        run("/usr/bin/dmesg", "-n", "1")
+        return 0
+    if cmd == "adb-status" and len(sys.argv) == 2:
+        return run("/usr/share/APPLaunch/adb/cardputer-adb", "status")
+    if cmd == "adb-set" and len(sys.argv) == 3 and sys.argv[2] in ("0", "1"):
+        return run("/usr/share/APPLaunch/adb/cardputer-adb", "set", sys.argv[2])
+    if cmd == "reboot" and len(sys.argv) == 2:
+        run("/usr/bin/systemctl", "reboot")
+        return 0
+    if cmd == "poweroff" and len(sys.argv) == 2:
+        run("/usr/bin/systemctl", "poweroff")
+        return 0
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

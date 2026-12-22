@@ -1,0 +1,8 @@
+# Build outputs
+launcher/build/
+*.o
+*.a
+*.ppm
+
+# Reference upstream source (separate checkout, not part of this project)
+official-launcher/

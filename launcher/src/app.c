@@ -1,0 +1,4063 @@
+#include "app.h"
+#include "gfx.h"
+#include "system.h"
+#include "lunar.h"
+#include "audio.h"
+
+#include <ctype.h>
+#include <dirent.h>
+#include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+/* ======================== data ======================== */
+#define MAX_APPS 40
+
+typedef struct {
+    char name[64];
+    char name_zh[64];
+    char exec[320];
+    char icon_path[512];
+    char file[64];
+    int order;
+    int is_settings;
+    GfxImage *big;
+    GfxImage *small;
+    int hidden;
+    int fav;
+} AppEntry;
+
+static AppEntry g_apps[MAX_APPS];
+static int g_app_n = 0;
+static int g_car_ids[MAX_APPS];
+static int g_car_n = 0;
+static int g_draw_ids[MAX_APPS];
+static int g_draw_n = 0;
+
+typedef struct {
+    int icon;
+    const char *zh;
+    const char *en;
+} CatDef;
+
+static const CatDef g_cats[] = {
+    { IC_SCREEN,    "屏幕",       "Screen"      },
+    { IC_SPEAKER,   "声音",       "Sound"        },
+    { IC_WIFI,      "Wi-Fi",      "Wi-Fi"       },
+    { IC_ETHERNET,  "以太网",     "Ethernet"    },
+    { IC_BLUETOOTH, "蓝牙",       "Bluetooth"   },
+    { IC_KEYBOARD,  "键盘",       "Keyboard"    },
+    { IC_PLUG,      "扩展接口",   "Ext Port"    },
+    { IC_BATTERY,   "电池",       "Battery"     },
+    { IC_SHIELD,    "开发者",     "Developer"   },
+    { IC_INFO,      "用户",       "User"        },
+    { IC_CLOCK,     "日期与时间", "Date & Time" },
+    { IC_GEAR,      "系统",       "System"      },
+};
+#define CAT_COUNT ((int)(sizeof(g_cats) / sizeof(g_cats[0])))
+enum { CAT_SCREEN = 0, CAT_SOUND, CAT_WIFI, CAT_ETH, CAT_BT, CAT_KB, CAT_EXT, CAT_BAT, CAT_DEV, CAT_USER, CAT_TIME, CAT_SYS };
+
+enum {
+    IT_BRIGHT = 1, IT_DARKTIME, IT_FONT, IT_THEME, IT_ICONSTYLE, IT_UISCALE, IT_VOLUME, IT_KEYSOUND,
+    IT_WIFI_EN, IT_WIFI_NETS, IT_WIFI_HIDDEN,
+    IT_ETH_EN, IT_ETH_INFO,
+    IT_BT_POWER, IT_BT_ALIAS, IT_BT_DISC, IT_BT_NAMED, IT_BT_PAIRED, IT_BT_SCAN,
+    IT_KB_EXT, IT_EXT5V, IT_GROVE5V, IT_BAT_INFO,
+    IT_TIME_INFO, IT_NTP, IT_TIME_MANUAL,
+    IT_ADB, IT_ADB_GUIDE, IT_USER_INFO,
+    IT_DEVICE, IT_LANG, IT_STORAGE, IT_ABOUT, IT_REBOOT, IT_SHUTDOWN
+};
+
+enum { T_SLIDER, T_TOGGLE, T_CHOICE, T_TEXT, T_ACTION };
+
+typedef struct {
+    int id;
+    int type;
+    const char *zh;
+    const char *en;
+} ItemDef;
+
+static const ItemDef items_screen[] = {
+    { IT_BRIGHT,   T_SLIDER, "亮度",     "Brightness"     },
+    { IT_DARKTIME, T_CHOICE, "自动熄屏", "Auto Screen Off" },
+    { IT_FONT,     T_CHOICE, "字体",     "Font"            },
+    { IT_THEME,    T_CHOICE, "主题",     "Theme"           },
+    { IT_ICONSTYLE,T_CHOICE, "图标风格", "Icon Style"      },
+    { IT_UISCALE,  T_SLIDER, "界面缩放", "UI Scale"        },
+};
+static const ItemDef items_sound[] = {
+    { IT_VOLUME,    T_SLIDER, "音量",     "Volume"    },
+    { IT_KEYSOUND,  T_TOGGLE, "按键音效", "Key Sounds" },
+};
+static const ItemDef items_wifi[] = {
+    { IT_WIFI_EN,     T_TOGGLE, "Wi-Fi",         "Wi-Fi"              },
+    { IT_WIFI_NETS,   T_ACTION, "连接网络",      "Networks"           },
+    { IT_WIFI_HIDDEN, T_ACTION, "连接隐藏网络",  "Join Hidden Network" },
+};
+static const ItemDef items_eth[] = {
+    { IT_ETH_EN,   T_TOGGLE, "启用有线网络", "Enable Ethernet" },
+    { IT_ETH_INFO, T_ACTION, "网络信息",     "Info"            },
+};
+static const ItemDef items_bt[] = {
+    { IT_BT_POWER,  T_TOGGLE, "启用蓝牙",     "Bluetooth Power"   },
+    { IT_BT_ALIAS,  T_TEXT,   "设备别名",     "Device Alias"      },
+    { IT_BT_DISC,   T_TOGGLE, "可被发现",     "Discoverable"      },
+    { IT_BT_NAMED,  T_TOGGLE, "仅已命名设备", "Named Only"        },
+    { IT_BT_PAIRED, T_ACTION, "已配对设备",   "Paired Devices"    },
+    { IT_BT_SCAN,   T_ACTION, "扫描设备",     "Scan"              },
+};
+static const ItemDef items_kb[] = {
+    { IT_KB_EXT, T_TOGGLE, "外接键盘", "External Keyboard" },
+};
+static const ItemDef items_ext[] = {
+    { IT_EXT5V,   T_TOGGLE, "Ext 5V 供电",   "Ext 5V Power"   },
+    { IT_GROVE5V, T_TOGGLE, "Grove 5V 供电", "Grove 5V Power" },
+};
+static const ItemDef items_bat[] = {
+    { IT_BAT_INFO, T_ACTION, "电池信息", "Battery Info" },
+};
+static const ItemDef items_dev[] = {
+    { IT_ADB,       T_TOGGLE, "ADB 调试",  "ADB"        },
+    { IT_ADB_GUIDE, T_ACTION, "ADB 使用指南", "ADB Guide" },
+};
+static const ItemDef items_user[] = {
+    { IT_USER_INFO, T_ACTION, "账号信息", "Account Info" },
+};
+static const ItemDef items_time[] = {
+    { IT_TIME_INFO,   T_ACTION, "日期与时间",   "Date & Time Info" },
+    { IT_NTP,         T_TOGGLE, "网络时间",     "Network Time"     },
+    { IT_TIME_MANUAL, T_ACTION, "手动设置时间", "Set Manually"     },
+};
+static const ItemDef items_sys[] = {
+    { IT_DEVICE,   T_ACTION, "设备信息",     "Device Info"     },
+    { IT_LANG,     T_CHOICE, "语言",         "Language"        },
+    { IT_STORAGE,  T_ACTION, "存储空间",     "Storage"         },
+    { IT_ABOUT,    T_ACTION, "关于与许可",   "About & Licenses" },
+    { IT_REBOOT,   T_ACTION, "重启",         "Reboot"          },
+    { IT_SHUTDOWN, T_ACTION, "关机",         "Shutdown"        },
+};
+
+typedef struct { const ItemDef *items; int n; } CatItems;
+static const CatItems g_cat_items[CAT_COUNT] = {
+    { items_screen, (int)(sizeof(items_screen) / sizeof(items_screen[0])) },
+    { items_sound,  (int)(sizeof(items_sound)  / sizeof(items_sound[0]))  },
+    { items_wifi,   (int)(sizeof(items_wifi)   / sizeof(items_wifi[0]))   },
+    { items_eth,    (int)(sizeof(items_eth)    / sizeof(items_eth[0]))    },
+    { items_bt,     (int)(sizeof(items_bt)     / sizeof(items_bt[0]))     },
+    { items_kb,     (int)(sizeof(items_kb)     / sizeof(items_kb[0]))     },
+    { items_ext,    (int)(sizeof(items_ext)    / sizeof(items_ext[0]))    },
+    { items_bat,    (int)(sizeof(items_bat)    / sizeof(items_bat[0]))    },
+    { items_dev,    (int)(sizeof(items_dev)    / sizeof(items_dev[0]))    },
+    { items_user,   (int)(sizeof(items_user)   / sizeof(items_user[0]))   },
+    { items_time,   (int)(sizeof(items_time)   / sizeof(items_time[0]))   },
+    { items_sys,    (int)(sizeof(items_sys)    / sizeof(items_sys[0]))    },
+};
+
+enum {
+    PAGE_HOME = 0, PAGE_CATS, PAGE_ITEMS, PAGE_CHOICE, PAGE_TEXT,
+    PAGE_INFO, PAGE_WIFI, PAGE_BT, PAGE_TIMESET, PAGE_CONFIRM
+};
+enum { INFO_BATTERY = 1, INFO_ETH, INFO_TIME, INFO_STORAGE, INFO_ABOUT, INFO_DEVICE, INFO_USER, INFO_ADB };
+enum { TXT_BT_ALIAS = 1, TXT_WIFI_PASS, TXT_HIDDEN_SSID, TXT_HIDDEN_PASS };
+enum { CA_REBOOT = 1, CA_SHUTDOWN, CA_TIME };
+
+typedef struct {
+    int kind;
+    int sel;
+    int top;
+    int cat;
+    int item_idx;
+    int info_kind;
+    int confirm_action;
+} Page;
+
+static Page g_st[8];
+static int g_sp = 1;
+
+/* globals for shared UI state */
+static int g_locked = 0;
+static int g_lock_awake = 0;
+static long long g_last_activity = 0;
+static const char *g_busy = NULL;
+static char g_toast[128];
+static long long g_toast_until = 0;
+static long long g_toast_t0 = 0;
+static float g_toast_anim = 0.0f;
+
+/* animations / repeating keys / app manager / OSD */
+static long long g_last_ts = 0;
+static float g_drawer_anim = 0.0f;
+static float g_quick_anim = 0.0f;
+static int g_quick_closing = 0;
+static int g_quick_closed_kind = 0;
+static long long g_quick_close_t0 = 0;
+static int g_app_menu_open = 0;
+static int g_app_menu_app = -1;
+static int g_app_menu_sel = 0;
+static int g_pending_enter = 0;
+static int g_pending_enter_surface = 0; /* 1 home, 2 drawer */
+static int g_pending_enter_consumed = 0;
+static int g_pending_enter_app = -1;
+static long long g_pending_enter_t0 = 0;
+static int g_held_key = 0, g_held_key_mods = 0;
+static int g_held_count = 0;
+static long long g_held_t0 = 0, g_held_next = 0;
+static int g_osd_kind = 0, g_osd_until = 0;
+static long long g_osd_t0 = 0;
+
+/* carousel */
+static int g_home_target = 0;   /* unwrapped */
+static int g_home_sel = 0;      /* normalized */
+static float g_car_pos = 0.0f;
+static float g_car_start = 0.0f;
+static long long g_car_t0 = 0;
+static int g_car_anim = 0;
+static float g_car_vel = 0.0f;
+static long long g_car_last = 0;
+#define CAR_MS 220
+
+/* home drawer + top bar quick settings */
+enum { QS_SETTINGS = 1, QS_BRIGHT, QS_VOL, QS_BT, QS_WIFI, QS_BATT, QS_POWER, QS_CLOCK, QS_COUNT };
+static const int g_qs_order[QS_COUNT] = { QS_SETTINGS, QS_BRIGHT, QS_VOL, QS_BT, QS_WIFI, QS_BATT, QS_POWER, QS_CLOCK };
+static int g_drawer_open = 0;
+static int g_drawer_sel = 0;
+static int g_bar_focus = 0;
+static int g_quick_kind = 0;
+static int g_quick_row = 0;
+
+/* text input */
+static int g_text_kind = 0;
+static char g_text_buf[80];
+static int g_text_len = 0;
+static char g_text_title[80];
+static char g_text_label[80];
+static char g_text_hint[128];
+static int g_text_blink = 1;
+static long long g_text_blink_t = 0;
+
+/* wifi page */
+static WifiNet g_wifi[32];
+static int g_wifi_n = 0, g_wifi_sel = 0, g_wifi_top = 0;
+static int g_wifi_pending = 0;
+static long long g_wifi_t = 0;
+static char g_pending_ssid[64];
+
+/* bt page */
+static BtDev g_bt[24];
+static int g_bt_n = 0, g_bt_sel = 0, g_bt_top = 0, g_bt_mode = 0;
+static int g_bt_connected_idx = -1;
+
+/* time set */
+static int g_ts_field = 0;
+static int g_ts_vals[5];
+static AdbInfo g_adb;
+
+/* info lines */
+static char g_info[24][128];
+static int g_info_n = 0;
+
+/* status cache */
+typedef struct {
+    int present;   /* generic */
+    int wifi_en;
+    int wlan_up;
+    int wifi_conn;
+    char ssid[64];
+    BtInfo bt;
+    BatteryInfo bat;
+    int vol;
+    int ntp;
+    int synced;
+    int rtc;
+    char tz[64];
+    int ext5v, grove5v;
+    int bright;
+} Status;
+static Status g_s;
+typedef struct {
+    char model[64];
+    char soc[64];
+    int mem_total_mb;
+    int mem_avail_mb;
+    char os[64];
+    char kernel[64];
+    char launcher[40];
+} DeviceInfo;
+static DeviceInfo g_dev;
+static long long g_heavy_ts = -1000000;
+static long long g_light_ts = -1000000;
+static long long g_last_clk_check = 0;
+static char g_last_clk_str[16] = "";
+static int g_last_nonzero_vol = 60;
+
+static const char *L(const char *zh, const char *en) { return cfg_lang ? en : zh; }
+static inline int clampi(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+static const char *dark_opt_short(int i)
+{
+    static const char *zh[] = { "从不", "10 秒", "30 秒", "1 分钟", "2 分钟", "3 分钟", "5 分钟" };
+    static const char *en[] = { "Never", "10 s", "30 s", "1 min", "2 min", "3 min", "5 min" };
+    if (i < 0 || i > 6) i = 0;
+    return cfg_lang ? en[i] : zh[i];
+}
+static const char *dark_opt_long(int i)
+{
+    static const char *zh[] = { "从不", "10 秒", "30 秒", "1 分钟", "2 分钟", "3 分钟", "5 分钟" };
+    static const char *en[] = { "Never", "10 seconds", "30 seconds", "1 minute", "2 minutes", "3 minutes", "5 minutes" };
+    if (i < 0 || i > 6) i = 0;
+    return cfg_lang ? en[i] : zh[i];
+}
+static const char *lang_opt(int i, int shortform)
+{
+    if (i == 0) return shortform ? L("简体中文", "Chinese") : "简体中文";
+    return shortform ? L("English", "English") : "English";
+}
+static const char *font_opt(int i, int shortform)
+{
+    static const char *zh[] = { "阿里普惠体", "思源黑体", "思源宋体", "清晰无衬线", "等宽代码", "像素字体", "像素等宽", "文楷" };
+    static const char *en[] = { "Alibaba Sans", "Noto Sans CJK", "Noto Serif CJK", "DejaVu Sans", "JetBrains Mono", "Pixel UI", "Pixel Mono", "WenKai" };
+    (void)shortform;
+    if (i < 0 || i > 7) i = 0;
+    return cfg_lang ? en[i] : zh[i];
+}
+
+static int font_try_load(int idx)
+{
+    static const char *files[] = {
+        "AlibabaPuHuiTi-3-55-Regular.ttf",
+        "NotoSansCJK-Regular.ttc",
+        "NotoSerifCJK-Regular.ttc",
+        "DejaVuSans.ttf",
+        "JetBrainsMono-Regular.ttf",
+        "RGLauncherUI-Pixel.ttf",
+        "RGLauncherUI-PixelMono.ttf",
+        "RGLauncherUI-Kai.ttf",
+    };
+    static const char *dirs[] = {
+        "share/font/",
+        "/usr/share/fonts/noto-cjk/",
+        "/usr/share/fonts/opentype/noto/",
+        "/usr/share/fonts/truetype/dejavu/",
+        "/usr/share/fonts/truetype/jetbrains-mono/",
+        "/usr/share/fonts/TTF/",
+        "/usr/share/fonts/truetype/droid/",
+    };
+    if (idx < 0 || idx > 7) return -1;
+    char path[700];
+    for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
+        if (dirs[i][0] == '/') snprintf(path, sizeof(path), "%s%s", dirs[i], files[idx]);
+        else snprintf(path, sizeof(path), "%s/%s%s", sys_root(), dirs[i], files[idx]);
+        if (access(path, R_OK) == 0 && gfx_font_load(path) == 0) return 0;
+    }
+    return -1;
+}
+
+static void apply_font_profile(int idx)
+{
+    if (idx < 0 || idx > 7) idx = 0;
+    /* Latin-only fonts fall back to Alibaba PuHuiTi for Chinese glyphs. */
+    if (idx >= 3) {
+        char fb[700];
+        snprintf(fb, sizeof(fb), "%s/share/font/AlibabaPuHuiTi-3-55-Regular.ttf", sys_root());
+        if (access(fb, R_OK) != 0)
+            snprintf(fb, sizeof(fb), "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf");
+        if (access(fb, R_OK) != 0)
+            snprintf(fb, sizeof(fb), "%s/share/font/DejaVuSans.ttf", sys_root());
+        gfx_font_set_fallback(fb);
+    } else {
+        gfx_font_set_fallback(NULL);
+    }
+    if (font_try_load(idx) != 0 && idx != 0) {
+        if (font_try_load(0) != 0) {
+            char fb[700];
+            snprintf(fb, sizeof(fb), "%s/share/font/AlibabaPuHuiTi-3-55-Regular.ttf", sys_root());
+            gfx_font_load(fb);
+        }
+    }
+}
+
+/* ======================== helpers ======================== */
+static void toast_set(long long now, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(g_toast, sizeof(g_toast), fmt, ap);
+    va_end(ap);
+    g_toast_until = now + 2400;
+}
+
+static float g_ui_scale = 1.0f;
+
+static void draw_text_cy(int x, float cy, const char *s, float px, uint16_t col, uint8_t alpha, int align)
+{
+    int y = (int)lroundf(cy - px * g_ui_scale * 0.5f);
+    gfx_text(x, y, s, px, col, alpha, align);
+}
+
+static void draw_text_fit_cy(int x, float cy, const char *s, float px, float max_w, uint16_t col, uint8_t alpha, int align)
+{
+    int y = (int)lroundf(cy - px * g_ui_scale * 0.5f);
+    gfx_text_fit(x, y, s, px, max_w, col, alpha, align);
+}
+
+static int g_ui_rows = 5;
+static float g_ui_row_h = 21.6f;
+static float g_ui_sel_h = 20.2f;
+static int g_ui_info_rows = 6;
+static float g_ui_info_pitch = 16.2f;
+#define UI_ROWS       (g_ui_rows)
+#define UI_ROW_H      (g_ui_row_h)
+#define UI_LIST_Y     30.0f
+#define UI_SEL_H      (g_ui_sel_h)
+#define UI_CARD_X     4.0f
+#define UI_CARD_Y     27.0f
+#define UI_CARD_W     312.0f
+#define UI_CARD_H     115.0f
+#define UI_INFO_ROWS  (g_ui_info_rows)
+
+static void apply_ui_scale(void)
+{
+    int sc = clampi(cfg_scale, 100, 300);
+    cfg_scale = sc;
+    float f = (float)sc / 130.0f;
+    g_ui_scale = f;
+    gfx_set_text_scale(f);
+    float rh = 21.6f * f;
+    int rows = (int)floorf((112.0f + 0.01f) / rh);
+    if (rows < 4) rows = 4;
+    if (rows > 7) rows = 7;
+    g_ui_rows = rows;
+    g_ui_row_h = rh;
+    g_ui_sel_h = rh - 1.4f;
+    float ip = 16.2f * f;
+    int irows = (int)floorf((107.0f + 0.01f) / ip);
+    if (irows < 4) irows = 4;
+    if (irows > 8) irows = 8;
+    g_ui_info_rows = irows;
+    g_ui_info_pitch = ip;
+}
+
+typedef struct {
+    int icon;       /* 0 = text keycap */
+    const char *key;
+    const char *label;
+} Hint;
+
+static int hint_kw(const Hint *h)
+{
+    if (h->icon) return 13;
+    int w = gfx_text_w(h->key, 10.0f) + 9;
+    return w < 13 ? 13 : w;
+}
+static int hint_w(const Hint *h)
+{
+    int w = hint_kw(h);
+    if (h->label && h->label[0]) w += 4 + gfx_text_w(h->label, 11.0f);
+    return w;
+}
+static void draw_hint(int x, int cy, const Hint *h)
+{
+    int kw = hint_kw(h);
+    int kh = 13;
+    gfx_rrect((float)x, (float)cy - kh / 2.0f, (float)kw, (float)kh, 3.5f, C_KEY, 255);
+    if (h->icon) {
+        gfx_icon(h->icon, x + kw / 2.0f, cy, 5.2f, C_KEY_TXT, 255);
+    } else {
+        draw_text_cy(x + kw / 2, cy, h->key, 10.0f, C_KEY_TXT, 255, 1);
+    }
+    if (h->label && h->label[0]) {
+        draw_text_cy(x + kw + 4, cy, h->label, 11.0f, C_DIM, 255, 0);
+    }
+}
+static void draw_bottom(const Hint *left, int nl, const Hint *right, int nr)
+{
+    gfx_rrect(4, 145, 312, 21, 10, C_BAR, 255);
+    gfx_rrect_stroke(4.5f, 145.5f, 311.0f, 20.0f, 9.5f, 1.0f, C_BAR_EDGE, 170);
+    int cy = 156;
+    int x = 12;
+    for (int i = 0; i < nl; i++) {
+        draw_hint(x, cy, &left[i]);
+        x += hint_w(&left[i]) + 7;
+    }
+    int total = 0;
+    for (int i = 0; i < nr; i++) total += hint_w(&right[i]) + (i ? 6 : 0);
+    int xr = 308 - total;
+    for (int i = 0; i < nr; i++) {
+        draw_hint(xr, cy, &right[i]);
+        xr += hint_w(&right[i]) + 6;
+    }
+}
+
+/* ======================== app list ======================== */
+static int ends_with(const char *s, const char *suf)
+{
+    size_t l = strlen(s), k = strlen(suf);
+    return l >= k && strcmp(s + l - k, suf) == 0;
+}
+
+static const struct { const char *key; const char *zh; } g_name_map[] = {
+    { "settings",          "设置" },
+    { "store",             "应用商店" },
+    { "calculator",        "计算器" },
+    { "zclaw",             "ZClaw" },
+    { "files",             "文件" },
+    { "camera_app",        "相机" },
+    { "recorder",          "录音机" },
+    { "music",             "音乐" },
+    { "piano",             "钢琴" },
+    { "compass",           "指南针" },
+    { "ir-remote",         "红外遥控" },
+    { "ir-chat",           "红外聊天" },
+    { "keyboard-guide",    "键盘指南" },
+    { "factory_test",      "工厂测试" },
+    { "cap-lora-1262-gps", "LoRa GPS" },
+    { "cap-lora-1262",     "LoRa 1262" },
+    { "cap-cc1101-nfc",    "NFC 工具" },
+    { "cap-cc1101-subg-chat", "SubG 聊天" },
+};
+
+static const char *lookup_zh_name(const char *base)
+{
+    for (size_t i = 0; i < sizeof(g_name_map) / sizeof(g_name_map[0]); i++)
+        if (strcmp(base, g_name_map[i].key) == 0) return g_name_map[i].zh;
+    return NULL;
+}
+
+static const char *g_order_names[] = {
+    "zclaw.desktop", "files.desktop", "camera_app.desktop", "recorder.desktop",
+    "music.desktop", "piano.desktop", "compass.desktop", "ir-remote.desktop",
+    "ir-chat.desktop", "keyboard-guide.desktop", "factory_test.desktop",
+    "cap-lora-1262-gps.desktop", "cap-lora-1262.desktop", "cap-cc1101-nfc.desktop",
+    "cap-cc1101-subg-chat.desktop",
+};
+
+static void resolve_icon(AppEntry *a)
+{
+    if (!a->icon_path[0]) {
+        snprintf(a->icon_path, sizeof(a->icon_path), "%s/share/images/setting_100.png", sys_root());
+        return;
+    }
+    char cand[640];
+    const char *ic = a->icon_path;
+    if (ic[0] == '/') snprintf(cand, sizeof(cand), "%s", ic);
+    else if (strncmp(ic, "share/", 6) == 0) snprintf(cand, sizeof(cand), "%s/%s", sys_root(), ic);
+    else snprintf(cand, sizeof(cand), "%s/share/images/%s", sys_root(), ic);
+    if (access(cand, R_OK) == 0) { snprintf(a->icon_path, sizeof(a->icon_path), "%s", cand); return; }
+    if (!strchr(ic, '.')) {
+        char cand2[640];
+        size_t l = strlen(cand);
+        if (l + 4 < sizeof(cand2)) {
+            snprintf(cand2, sizeof(cand2), "%s.png", cand);
+            if (access(cand2, R_OK) == 0) { snprintf(a->icon_path, sizeof(a->icon_path), "%s", cand2); return; }
+        }
+    }
+    snprintf(a->icon_path, sizeof(a->icon_path), "%s/share/images/setting_100.png", sys_root());
+}
+
+static void app_images_load(AppEntry *a)
+{
+    if (!a->big) a->big = gfx_image_load(a->icon_path, 64);
+    if (!a->small) a->small = gfx_image_load(a->icon_path, 40);
+}
+
+static void add_app(const char *name, const char *base, const char *exec, const char *icon, int is_settings)
+{
+    if (g_app_n >= MAX_APPS) return;
+    AppEntry *a = &g_apps[g_app_n];
+    memset(a, 0, sizeof(*a));
+    snprintf(a->name, sizeof(a->name), "%s", name);
+    snprintf(a->file, sizeof(a->file), "%s", base);
+    if (!is_settings) {
+        const char *zh = lookup_zh_name(base);
+        if (zh && strcmp(zh, name) != 0) snprintf(a->name_zh, sizeof(a->name_zh), "%s", zh);
+    } else {
+        snprintf(a->name_zh, sizeof(a->name_zh), "%s", "设置");
+    }
+    if (strcmp(base, "store") == 0) snprintf(a->name_zh, sizeof(a->name_zh), "%s", "应用商店");
+    if (strcmp(base, "calculator") == 0) snprintf(a->name_zh, sizeof(a->name_zh), "%s", "计算器");
+    snprintf(a->exec, sizeof(a->exec), "%s", exec);
+    snprintf(a->icon_path, sizeof(a->icon_path), "%s", icon);
+    a->is_settings = is_settings;
+    resolve_icon(a);
+    app_images_load(a);
+    g_app_n++;
+}
+
+static int parse_desktop(const char *path, const char *fname, AppEntry *out)
+{
+    char buf[4096];
+    if (sys_read_file(path, buf, sizeof(buf)) < 0) return -1;
+    memset(out, 0, sizeof(*out));
+    snprintf(out->file, sizeof(out->file), "%s", fname);
+    int nodisplay = 0;
+    char *save = NULL;
+    for (char *line = strtok_r(buf, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+        while (*line && isspace((unsigned char)*line)) line++;
+        if (!*line || *line == '#') continue;
+        char *eq = strchr(line, '=');
+        if (!eq) continue;
+        *eq = 0;
+        char *val = eq + 1;
+        size_t vl = strlen(val);
+        while (vl > 0 && (val[vl - 1] == '\r' || val[vl - 1] == '\n' || val[vl - 1] == ' ')) val[--vl] = 0;
+        if (strcmp(line, "Name") == 0) snprintf(out->name, sizeof(out->name), "%s", val);
+        else if (strcmp(line, "Exec") == 0) snprintf(out->exec, sizeof(out->exec), "%s", val);
+        else if (strcmp(line, "Icon") == 0) snprintf(out->icon_path, sizeof(out->icon_path), "%s", val);
+        else if (strcmp(line, "NoDisplay") == 0 && strcasecmp(val, "true") == 0) nodisplay = 1;
+    }
+    if (nodisplay || !out->name[0] || !out->exec[0]) return -1;
+    return 0;
+}
+
+static int collect_dir(const char *dir, AppEntry *out, int max, int *n)
+{
+    DIR *d = opendir(dir);
+    if (!d) return 0;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        if (de->d_name[0] == '.') continue;
+        if (!ends_with(de->d_name, ".desktop")) continue;
+        int dup = 0;
+        for (int i = 0; i < *n; i++) if (strcmp(out[i].file, de->d_name) == 0) { dup = 1; break; }
+        if (dup || *n >= max) continue;
+        char path[768];
+        snprintf(path, sizeof(path), "%s/%s", dir, de->d_name);
+        AppEntry tmp;
+        if (parse_desktop(path, de->d_name, &tmp) == 0) {
+            const char *base = tmp.file;
+            char key[64];
+            snprintf(key, sizeof(key), "%s", base);
+            char *dot = strrchr(key, '.');
+            if (dot) *dot = 0;
+            const char *zh = lookup_zh_name(key);
+            if (zh) snprintf(tmp.name_zh, sizeof(tmp.name_zh), "%s", zh);
+            resolve_icon(&tmp);
+            out[(*n)++] = tmp;
+        }
+    }
+    closedir(d);
+    return 1;
+}
+
+static int cmp_apps(const void *pa, const void *pb)
+{
+    const AppEntry *a = (const AppEntry *)pa, *b = (const AppEntry *)pb;
+    return a->order - b->order;
+}
+
+static void apps_load(void)
+{
+    for (int i = 0; i < g_app_n; i++) {
+        if (g_apps[i].big) gfx_image_free(g_apps[i].big);
+        if (g_apps[i].small) gfx_image_free(g_apps[i].small);
+    }
+    g_app_n = 0;
+    char exec[320], icon[512];
+    snprintf(icon, sizeof(icon), "%s/share/images/setting_100.png", sys_root());
+    add_app("Settings", "settings", "", icon, 1);
+    snprintf(exec, sizeof(exec), "%s/bin/M5CardputerZero-AppStore", sys_root());
+    snprintf(icon, sizeof(icon), "%s/share/images/store_100.png", sys_root());
+    add_app("Store", "store", exec, icon, 0);
+    snprintf(exec, sizeof(exec), "%s/bin/M5CardputerZero-Calculator", sys_root());
+    snprintf(icon, sizeof(icon), "%s/share/images/math_100.png", sys_root());
+    add_app("Calculator", "calculator", exec, icon, 0);
+
+    AppEntry ext[MAX_APPS];
+    int en = 0;
+    char dir[512];
+    snprintf(dir, sizeof(dir), "%s/.local/share/applications", sys_home());
+    collect_dir(dir, ext, MAX_APPS - 3, &en);
+    snprintf(dir, sizeof(dir), "%s/applications", sys_root());
+    collect_dir(dir, ext, MAX_APPS - 3, &en);
+    for (int i = 0; i < en; i++) {
+        ext[i].order = 100 + i;
+        for (size_t k = 0; k < sizeof(g_order_names) / sizeof(g_order_names[0]); k++) {
+            if (strcmp(ext[i].file, g_order_names[k]) == 0) { ext[i].order = (int)k; break; }
+        }
+    }
+    qsort(ext, (size_t)en, sizeof(AppEntry), cmp_apps);
+    for (int i = 0; i < en && g_app_n < MAX_APPS; i++) {
+        AppEntry *a = &ext[i];
+        app_images_load(a);
+        g_apps[g_app_n++] = *a;
+    }
+}
+
+static const char *app_display_name(const AppEntry *a)
+{
+    if (!cfg_lang && a->name_zh[0]) return a->name_zh;
+    return a->name;
+}
+
+/* ======================== app drawer / carousel management ======================== */
+static void apps_cfg_path(char *out, size_t n)
+{
+    snprintf(out, n, "%s/.config/zero-launcher/apps.conf", sys_home());
+}
+
+static int car_index_of(int app_idx)
+{
+    for (int i = 0; i < g_car_n; i++) if (g_car_ids[i] == app_idx) return i;
+    return -1;
+}
+
+static void rebuild_drawer(void)
+{
+    g_draw_n = 0;
+    /* favorites first (in carousel order), then remaining apps */
+    for (int pass = 0; pass < 2; pass++) {
+        for (int i = 0; i < g_car_n; i++) {
+            int ai = g_car_ids[i];
+            if (ai < 0 || ai >= g_app_n || g_apps[ai].hidden) continue;
+            if ((pass == 0) == (g_apps[ai].fav != 0)) g_draw_ids[g_draw_n++] = ai;
+        }
+    }
+    if (g_drawer_sel >= g_draw_n) g_drawer_sel = g_draw_n > 0 ? g_draw_n - 1 : 0;
+}
+
+static void apps_state_save(void)
+{
+    char path[512], data[4096];
+    apps_cfg_path(path, sizeof(path));
+    size_t len = 0;
+    len += (size_t)snprintf(data + len, sizeof(data) - len, "car=");
+    for (int i = 0; i < g_car_n; i++) len += (size_t)snprintf(data + len, sizeof(data) - len, "%s%d", i ? "," : "", g_car_ids[i]);
+    len += (size_t)snprintf(data + len, sizeof(data) - len, "\nfav=");
+    int first = 1;
+    for (int i = 0; i < g_app_n; i++) if (g_apps[i].fav) { len += (size_t)snprintf(data + len, sizeof(data) - len, "%s%d", first ? "" : ",", i); first = 0; }
+    len += (size_t)snprintf(data + len, sizeof(data) - len, "\nhide=");
+    first = 1;
+    for (int i = 0; i < g_app_n; i++) if (g_apps[i].hidden) { len += (size_t)snprintf(data + len, sizeof(data) - len, "%s%d", first ? "" : ",", i); first = 0; }
+    len += (size_t)snprintf(data + len, sizeof(data) - len, "\n");
+    sys_write_file(path, data);
+}
+
+static void parse_idx_list(const char *v, int *out, int max, int *n)
+{
+    *n = 0;
+    while (*v && *n < max) {
+        while (*v == ' ' || *v == ',') v++;
+        if (!*v) break;
+        char *end = NULL;
+        long x = strtol(v, &end, 10);
+        if (end == v) break;
+        if (x >= 0 && x < g_app_n) {
+            int dup = 0;
+            for (int i = 0; i < *n; i++) if (out[i] == (int)x) dup = 1;
+            if (!dup) out[(*n)++] = (int)x;
+        }
+        v = end;
+    }
+}
+
+static void apps_state_load(void)
+{
+    g_car_n = 0;
+    for (int i = 0; i < g_app_n; i++) {
+        g_apps[i].hidden = 0;
+        g_apps[i].fav = 0;
+        g_car_ids[g_car_n++] = i;
+    }
+    char path[512], buf[4096];
+    apps_cfg_path(path, sizeof(path));
+    int got_car = 0;
+    if (sys_read_file(path, buf, sizeof(buf)) >= 0) {
+        char *save = NULL;
+        for (char *line = strtok_r(buf, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+            while (*line == ' ' || *line == '\t' || *line == '\r') line++;
+            char *eq = strchr(line, '=');
+            if (!eq) continue;
+            *eq = 0;
+            char *v = eq + 1;
+            if (strcmp(line, "car") == 0) {
+                int tmp[MAX_APPS], tn = 0;
+                parse_idx_list(v, tmp, MAX_APPS, &tn);
+                if (tn > 0) {
+                    g_car_n = tn;
+                    for (int i = 0; i < tn; i++) g_car_ids[i] = tmp[i];
+                    got_car = 1;
+                }
+            } else if (strcmp(line, "fav") == 0) {
+                int tmp[MAX_APPS], tn = 0;
+                parse_idx_list(v, tmp, MAX_APPS, &tn);
+                for (int i = 0; i < tn; i++) g_apps[tmp[i]].fav = 1;
+            } else if (strcmp(line, "hide") == 0) {
+                int tmp[MAX_APPS], tn = 0;
+                parse_idx_list(v, tmp, MAX_APPS, &tn);
+                for (int i = 0; i < tn; i++) g_apps[tmp[i]].hidden = 1;
+            }
+        }
+    }
+    (void)got_car;
+    /* append any non-hidden apps absent from a loaded carousel order */
+    for (int i = 0; i < g_app_n; i++) {
+        if (g_apps[i].hidden) continue;
+        if (car_index_of(i) < 0 && g_car_n < MAX_APPS) g_car_ids[g_car_n++] = i;
+    }
+    /* drop hidden apps from carousel */
+    int w = 0;
+    for (int i = 0; i < g_car_n; i++) if (!g_apps[g_car_ids[i]].hidden) g_car_ids[w++] = g_car_ids[i];
+    g_car_n = w;
+    if (g_car_n == 0 && g_app_n > 0) {
+        g_apps[0].hidden = 0;
+        g_car_ids[g_car_n++] = 0;
+    }
+    rebuild_drawer();
+}
+
+static long long g_apps_fs_sig = 0;
+static long long apps_fs_sig(void)
+{
+    char dir[512];
+    unsigned long long sig = 1469598103934665603ULL;
+    for (int i = 0; i < 3; i++) {
+        struct stat st;
+        int ok = 0;
+        if (i == 0) { snprintf(dir, sizeof(dir), "%s/applications", sys_root()); ok = stat(dir, &st) == 0; }
+        else if (i == 1) { snprintf(dir, sizeof(dir), "%s/.local/share/applications", sys_home()); ok = stat(dir, &st) == 0; }
+        else { snprintf(dir, sizeof(dir), "%s/.local/share/cardputerzero-appstore/installed.json", sys_home()); ok = stat(dir, &st) == 0; }
+        if (!ok) continue;
+        sig ^= (unsigned long long)st.st_mtime;
+        sig *= 1099511628211ULL;
+        sig ^= (unsigned long long)st.st_size;
+        sig *= 1099511628211ULL;
+    }
+    return (long long)sig;
+}
+
+/* Store / USB installs drop a new .desktop file into one of the app dirs.
+ * Reload the registry while keeping the user's saved carousel/favorites. */
+static int apps_refresh_if_changed(void)
+{
+    long long sig = apps_fs_sig();
+    if (g_apps_fs_sig == 0) { g_apps_fs_sig = sig; return 0; }
+    if (sig == g_apps_fs_sig) return 0;
+    g_apps_fs_sig = sig;
+    apps_load();
+    apps_state_load();
+    if (g_car_n <= 0) {
+        g_home_sel = 0; g_home_target = 0; g_car_pos = 0; g_car_start = 0; g_car_anim = 0; g_car_vel = 0;
+    } else {
+        g_home_sel = ((g_home_sel % g_car_n) + g_car_n) % g_car_n;
+        if (g_home_target < 0 || g_home_target >= g_car_n) g_home_target = g_home_sel;
+        if (g_car_pos < 0 || g_car_pos >= (float)g_car_n) g_car_pos = (float)g_home_sel;
+    }
+    if (g_drawer_sel >= g_draw_n) g_drawer_sel = g_draw_n > 0 ? g_draw_n - 1 : 0;
+    return 1;
+}
+
+static int hidden_count(void)
+{
+    int c = 0;
+    for (int i = 0; i < g_app_n; i++) if (g_apps[i].hidden) c++;
+    return c;
+}
+
+static void carousel_remove(int app_idx)
+{
+    int at = car_index_of(app_idx);
+    if (at < 0) return;
+    for (int i = at; i + 1 < g_car_n; i++) g_car_ids[i] = g_car_ids[i + 1];
+    g_car_n--;
+    if (g_home_target >= g_car_n) g_home_target = g_car_n > 0 ? g_car_n - 1 : 0;
+    if (g_car_pos >= (float)g_car_n) g_car_pos = (float)(g_car_n > 0 ? g_car_n - 1 : 0);
+}
+
+static void carousel_ensure(int app_idx)
+{
+    if (car_index_of(app_idx) < 0 && g_car_n < MAX_APPS) g_car_ids[g_car_n++] = app_idx;
+}
+
+static void carousel_move(int app_idx, int dir)
+{
+    carousel_ensure(app_idx);
+    int at = car_index_of(app_idx);
+    int to = at + dir;
+    if (at < 0 || to < 0 || to >= g_car_n) return;
+    int t = g_car_ids[at]; g_car_ids[at] = g_car_ids[to]; g_car_ids[to] = t;
+    if (g_home_sel == at) g_home_target = to;
+    else if (g_home_sel == to) g_home_target = at;
+}
+
+static void home_activate(int idx, long long now);
+static int app_menu_count(void) { return hidden_count() > 0 ? 7 : 6; }
+static const char *app_menu_label(int i)
+{
+    static const char *zh[] = { "打开", "收藏/取消收藏", "加入/移出轮播", "左移排序", "右移排序", "从抽屉隐藏", "恢复隐藏应用" };
+    static const char *en[] = { "Open", "Toggle Favorite", "Toggle Carousel", "Move Left", "Move Right", "Hide from Drawer", "Restore Hidden" };
+    if (i < 0 || i > 6) i = 0;
+    return cfg_lang ? en[i] : zh[i];
+}
+
+static void app_menu_perform(int i, long long now)
+{
+    int ai = g_app_menu_app;
+    if (ai < 0 || ai >= g_app_n) { g_app_menu_open = 0; return; }
+    switch (i) {
+    case 0:
+        g_app_menu_open = 0;
+        home_activate(ai, now);
+        break;
+    case 1:
+        g_apps[ai].fav = !g_apps[ai].fav;
+        apps_state_save();
+        rebuild_drawer();
+        break;
+    case 2: {
+        int at = car_index_of(ai);
+        if (at >= 0) {
+            if (g_car_n > 1) carousel_remove(ai);
+            else toast_set(now, "%s", L("轮播至少保留一个应用", "Keep at least one app"));
+        } else {
+            if (g_apps[ai].hidden) g_apps[ai].hidden = 0;
+            carousel_ensure(ai);
+        }
+        apps_state_save();
+        rebuild_drawer();
+        break;
+    }
+    case 3: carousel_move(ai, -1); apps_state_save(); rebuild_drawer(); break;
+    case 4: carousel_move(ai, +1); apps_state_save(); rebuild_drawer(); break;
+    case 5:
+        g_apps[ai].hidden = 1;
+        g_apps[ai].fav = 0;
+        carousel_remove(ai);
+        if (g_car_n == 0 && g_app_n > 1) {
+            for (int k = 0; k < g_app_n; k++) if (!g_apps[k].hidden) { g_apps[k].hidden = 0; g_car_ids[g_car_n++] = k; break; }
+        }
+        apps_state_save();
+        rebuild_drawer();
+        g_app_menu_open = 0;
+        toast_set(now, "%s", L("已从抽屉隐藏", "Hidden from drawer"));
+        break;
+    case 6:
+        for (int k = 0; k < g_app_n; k++) {
+            if (g_apps[k].hidden) {
+                g_apps[k].hidden = 0;
+                carousel_ensure(k);
+            }
+        }
+        apps_state_save();
+        rebuild_drawer();
+        g_app_menu_open = 0;
+        toast_set(now, "%s", L("已恢复隐藏应用", "Hidden apps restored"));
+        break;
+    }
+}
+
+/* ======================== status ======================== */
+static void trim_eol(char *s)
+{
+    size_t n = strlen(s);
+    while (n > 0 && (s[n - 1] == '\n' || s[n - 1] == '\r' || s[n - 1] == ' ' || s[n - 1] == '\t' ||
+                     (unsigned char)s[n - 1] < 0x20)) s[--n] = 0;
+}
+
+static void device_info_refresh(void)
+{
+    if (g_sim) {
+        snprintf(g_dev.model, sizeof(g_dev.model), "M5Stack Cardputer Zero");
+        snprintf(g_dev.soc, sizeof(g_dev.soc), "Broadcom BCM2837");
+        g_dev.mem_total_mb = 353;
+        g_dev.mem_avail_mb = 167;
+        snprintf(g_dev.os, sizeof(g_dev.os), "Debian 13 (trixie)");
+        snprintf(g_dev.kernel, sizeof(g_dev.kernel), "6.18.39+rpt-rpi-v8");
+        snprintf(g_dev.launcher, sizeof(g_dev.launcher), "Zero Launcher 1.0");
+        return;
+    }
+    AboutInfo ai;
+    sys_about_info(&ai);
+    snprintf(g_dev.model, sizeof(g_dev.model), "M5Stack Cardputer Zero");
+    snprintf(g_dev.soc, sizeof(g_dev.soc), "Broadcom BCM2837");
+    snprintf(g_dev.kernel, sizeof(g_dev.kernel), "%s", ai.release[0] ? ai.release : "-");
+    snprintf(g_dev.launcher, sizeof(g_dev.launcher), "Zero Launcher 1.0");
+    g_dev.mem_total_mb = 0;
+    g_dev.mem_avail_mb = 0;
+    char buf[4096];
+    if (sys_read_file("/proc/meminfo", buf, sizeof(buf)) >= 0) {
+        char *p = strstr(buf, "MemTotal:");
+        int kb = 0;
+        if (p && sscanf(p, "MemTotal: %d kB", &kb) == 1) g_dev.mem_total_mb = kb / 1024;
+        p = strstr(buf, "MemAvailable:");
+        if (p && sscanf(p, "MemAvailable: %d kB", &kb) == 1) g_dev.mem_avail_mb = kb / 1024;
+    }
+    snprintf(g_dev.os, sizeof(g_dev.os), "Debian 13 (trixie)");
+    if (sys_read_file("/etc/os-release", buf, sizeof(buf)) >= 0) {
+        char name[64] = "", ver[32] = "", code[32] = "";
+        char *save = NULL;
+        for (char *line = strtok_r(buf, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+            char *eq = strchr(line, '=');
+            if (!eq) continue;
+            *eq = 0;
+            char *val = eq + 1;
+            size_t vl = strlen(val);
+            if (vl >= 2 && val[0] == '"' && val[vl - 1] == '"') { val[vl - 1] = 0; val++; }
+            if (!strcmp(line, "NAME")) snprintf(name, sizeof(name), "%s", val);
+            else if (!strcmp(line, "VERSION_ID")) snprintf(ver, sizeof(ver), "%s", val);
+            else if (!strcmp(line, "VERSION_CODENAME")) snprintf(code, sizeof(code), "%s", val);
+        }
+        if (name[0]) {
+            if (strstr(name, "Debian")) {
+                if (code[0]) snprintf(g_dev.os, sizeof(g_dev.os), "Debian %s (%s)", ver[0] ? ver : "13", code);
+                else snprintf(g_dev.os, sizeof(g_dev.os), "Debian %s", ver[0] ? ver : "13");
+            } else if (ver[0]) snprintf(g_dev.os, sizeof(g_dev.os), "%s %s", name, ver);
+            else snprintf(g_dev.os, sizeof(g_dev.os), "%s", name);
+        }
+    }
+    if (sys_read_file("/proc/device-tree/compatible", buf, sizeof(buf)) >= 0) {
+        if (strstr(buf, "bcm2837")) snprintf(g_dev.soc, sizeof(g_dev.soc), "Broadcom BCM2837");
+    }
+}
+
+static void status_refresh_light(void)
+{
+    g_s.bat = sys_battery();
+    g_s.wifi_en = sys_wifi_enabled();
+    g_s.wlan_up = sys_wlan_link_up();
+    g_s.ext5v = sys_led_get("ext_5v_out");
+    g_s.grove5v = sys_led_get("grove_5v_out");
+    if (!g_locked) {
+        int b = sys_brightness_get();
+        if (b > 0) g_s.bright = b;
+    }
+    if (g_s.bright <= 0) g_s.bright = 100;
+}
+
+static void status_refresh_heavy(long long now, int force)
+{
+    if (!force && now - g_heavy_ts < 2500) return;
+    g_heavy_ts = now;
+    g_s.wifi_conn = sys_wifi_connected(g_s.ssid, sizeof(g_s.ssid));
+    g_s.vol = sys_volume_get();
+    if (g_s.vol > 0) g_last_nonzero_vol = g_s.vol;
+    sys_bt_info(&g_s.bt);
+    g_s.ntp = sys_ntp_get();
+    sys_timezone(g_s.tz, sizeof(g_s.tz));
+    g_s.synced = sys_clock_synced();
+    g_s.rtc = sys_rtc_present();
+    device_info_refresh();
+    status_refresh_light();
+}
+
+static void draw_qs_highlight(float cx, float cy, float r)
+{
+    if (!g_bar_focus) return;
+    gfx_rrect(cx - r, cy - r * 0.85f, r * 2.0f, r * 1.7f, r * 0.55f, C_HL, 255);
+    gfx_rrect_stroke(cx - r, cy - r * 0.85f, r * 2.0f, r * 1.7f, r * 0.55f, 1.0f, C_ACCENT, 220);
+}
+
+static void draw_status_icons(long long now)
+{
+    (void)now;
+    /* battery */
+    BatteryInfo *b = &g_s.bat;
+    int pct = b->present ? b->pct : 100;
+    uint16_t bcol = b->charging ? C_GREEN : (pct <= 15 ? C_RED : (pct <= 30 ? C_ORANGE : C_TEXT));
+    char bp[16];
+    snprintf(bp, sizeof(bp), "%d%%", pct);
+    int tw = gfx_text_w(bp, 10.5f);
+    int right = 299;
+    float S = 7.2f;
+    float bx = (float)right - (float)tw - 3.0f - S * 0.88f;
+    if (g_bar_focus == QS_BATT)
+        draw_qs_highlight(bx + S * 0.25f, 13.5f, 10.2f);
+    if (g_bar_focus == QS_POWER) draw_qs_highlight(311.0f, 13.5f, 6.0f);
+    gfx_icon(IC_POWER, 311.0f, 13.5f, 5.4f, g_bar_focus == QS_POWER ? C_TEXT : C_DIM, 255);
+    draw_text_cy(right, 13.5f, bp, 10.5f, bcol, 255, 2);
+    gfx_icon(IC_BATTERY, bx, 13.5f, S, bcol, 255);
+    /* charge fill */
+    float fillpct = pct / 100.0f;
+    if (fillpct > 0) {
+        gfx_rrect(bx - 0.72f * S, 13.5f - 0.3f * S, 1.28f * S * fillpct, 0.6f * S, 0.5f, bcol, 255);
+    }
+    float wcx = bx - 13.5f;
+    uint16_t wcol = g_s.wifi_en ? (g_s.wlan_up || g_s.wifi_conn ? C_TEXT : C_DIM) : C_DIMMER;
+    if (g_bar_focus == QS_WIFI) draw_qs_highlight(wcx, 14.0f, 9.0f);
+    gfx_icon(IC_WIFI, wcx, 14.2f, 7.4f, wcol, 255);
+    float btcx = wcx - 12.8f;
+    uint16_t btcol = (g_s.bt.present && g_s.bt.powered) ? C_TEXT : C_DIMMER;
+    if (g_bar_focus == QS_BT) draw_qs_highlight(btcx, 13.5f, 9.0f);
+    gfx_icon(IC_BLUETOOTH, btcx, 13.5f, 7.0f, btcol, 255);
+    float volcx = btcx - 12.5f;
+    if (g_bar_focus == QS_VOL) draw_qs_highlight(volcx, 13.5f, 9.0f);
+    if (g_s.vol > 0) gfx_icon(IC_SPEAKER, volcx, 13.5f, 6.8f, C_DIM, 255);
+    else gfx_icon(IC_SPEAKER_MUTE, volcx, 13.5f, 6.8f, C_DIMMER, 255);
+    float brcx = volcx - 13.0f;
+    if (g_bar_focus == QS_BRIGHT) draw_qs_highlight(brcx, 13.5f, 9.2f);
+    gfx_icon(IC_BRIGHT, brcx, 13.5f, 7.0f, C_DIM, 255);
+}
+
+static void draw_topbar(const char *title, long long now)
+{
+    gfx_rrect(4, 3, 312, 21, 10, C_BAR, 255);
+    gfx_rrect_stroke(4.5f, 3.5f, 311.0f, 20.0f, 9.5f, 1.0f, C_BAR_EDGE, 170);
+    int tx = 13;
+    const float tcy = 13.5f;
+    if (g_bar_focus == QS_SETTINGS) {
+        gfx_rrect(5.5f, 4.5f, 32.5f, 18.0f, 7.0f, C_HL, 255);
+        gfx_rrect_stroke(5.5f, 4.5f, 32.5f, 18.0f, 7.0f, 1.0f, C_ACCENT, 235);
+    }
+    draw_text_cy(tx, tcy, "ZERO", 12.2f, C_YELLOW, 255, 0);
+    tx += gfx_text_w("ZERO", 12.2f);
+    if (title && *title) {
+        draw_text_cy(tx, tcy, " / ", 12.0f, C_DIMMER, 255, 0);
+        tx += gfx_text_w(" / ", 12.0f);
+        int maxw = 147 - tx;
+        if (maxw < 24) maxw = 24;
+        draw_text_fit_cy(tx, tcy, title, 12.0f, (float)maxw, C_DIM, 255, 0);
+    }
+    /* clock */
+    if (g_bar_focus == QS_CLOCK) draw_qs_highlight(165.0f, 13.5f, 26.0f);
+    struct tm tm;
+    sys_localtime(&tm);
+    char clk[16];
+    snprintf(clk, sizeof(clk), "%02d:%02d", tm.tm_hour, tm.tm_min);
+    draw_text_cy(165, tcy, clk, 14.5f, C_TEXT, 255, 1);
+    draw_status_icons(now);
+}
+
+static void draw_bg(void)
+{
+    gfx_gradient(C_BG, C_BG_BOT);
+}
+
+/* ======================== home ======================== */
+/* Critically-underdamped spring gives the icon rail a subtle elastic overshoot. */
+static void car_eval(long long now)
+{
+    if (!g_car_anim) return;
+    if (g_car_last == 0) g_car_last = now;
+    float dt = (float)(now - g_car_last) / 1000.0f;
+    g_car_last = now;
+    if (dt < 0) dt = 0;
+    if (dt > 0.05f) dt = 0.05f;
+    float target = (float)g_home_target;
+    int guard = 0;
+    while (dt > 0.0001f && guard++ < 8) {
+        float step = dt > 0.008f ? 0.008f : dt;
+        dt -= step;
+        float acc = 150.0f * (target - g_car_pos) - 10.5f * g_car_vel;
+        g_car_vel += acc * step;
+        g_car_pos += g_car_vel * step;
+    }
+    if (fabsf(target - g_car_pos) < 0.002f && fabsf(g_car_vel) < 0.02f) {
+        g_car_pos = target;
+        g_car_vel = 0;
+        g_car_anim = 0;
+    }
+}
+
+static void car_move(int dir, long long now)
+{
+    if (g_car_n <= 1) return;
+    car_eval(now);
+    g_home_target += dir;
+    g_car_vel += (float)dir * 5.2f;
+    g_car_t0 = now;
+    g_car_last = now;
+    g_car_anim = 1;
+    int n = g_car_n;
+    g_home_sel = ((g_home_target % n) + n) % n;
+}
+
+static void car_advance(float *pos, int dir)
+{
+    (void)pos; (void)dir;
+}
+
+/* ======================== quick settings / drawer drawing ======================== */
+static void draw_kv_cy(float x, float cy, const char *label, const char *value, float lpx, float vpx, float maxw);
+static void home_overlay_reset(void)
+{
+    g_drawer_open = 0;
+    g_bar_focus = 0;
+    g_quick_kind = 0;
+    g_quick_row = 0;
+    g_quick_closing = 0;
+    g_quick_anim = 0.0f;
+    g_drawer_anim = 0.0f;
+    g_app_menu_open = 0;
+    g_app_menu_app = -1;
+    g_pending_enter = 0;
+    g_pending_enter_consumed = 0;
+    g_held_key = 0;
+    g_held_count = 0;
+}
+
+static int qs_index(int kind)
+{
+    for (int i = 0; i < QS_COUNT; i++) if (g_qs_order[i] == kind) return i;
+    return 0;
+}
+
+static int qs_cycle(int kind, int dir)
+{
+    int idx = qs_index(kind);
+    idx = (idx + dir + QS_COUNT) % QS_COUNT;
+    return g_qs_order[idx];
+}
+
+static const char *qs_name(int kind)
+{
+    switch (kind) {
+    case QS_SETTINGS: return L("设置", "Settings");
+    case QS_BRIGHT: return L("亮度", "Brightness");
+    case QS_VOL: return L("音量", "Volume");
+    case QS_BT: return L("蓝牙", "Bluetooth");
+    case QS_WIFI: return "Wi-Fi";
+    case QS_BATT: return L("电池", "Battery");
+    case QS_POWER: return L("电源", "Power");
+    case QS_CLOCK: return L("时钟与日历", "Clock & Calendar");
+    }
+    return "";
+}
+
+static void qs_value_label(int kind, char *out, size_t n)
+{
+    out[0] = 0;
+    switch (kind) {
+    case QS_SETTINGS:
+        snprintf(out, n, "%s", L("打开设置", "Open Settings"));
+        break;
+    case QS_BRIGHT:
+        snprintf(out, n, "%s %d%%", L("亮度", "Brightness"), g_s.bright);
+        break;
+    case QS_VOL:
+        snprintf(out, n, "%s %d%%", L("音量", "Volume"), g_s.vol);
+        break;
+    case QS_BT:
+        if (!g_s.bt.present) snprintf(out, n, "%s %s", L("蓝牙", "Bluetooth"), L("无适配器", "No adapter"));
+        else if (g_s.bt.powered) {
+            if (g_s.bt.alias[0]) snprintf(out, n, "%.40s", g_s.bt.alias);
+            else snprintf(out, n, "%s %s", L("蓝牙", "Bluetooth"), L("开", "On"));
+        } else snprintf(out, n, "%s %s", L("蓝牙", "Bluetooth"), L("关", "Off"));
+        break;
+    case QS_WIFI:
+        if (!g_s.wifi_en) snprintf(out, n, "Wi-Fi %s", L("关", "Off"));
+        else if (g_s.wifi_conn && g_s.ssid[0]) snprintf(out, n, "%.46s", g_s.ssid);
+        else snprintf(out, n, "Wi-Fi %s", L("未连接", "Not connected"));
+        break;
+    case QS_BATT:
+        snprintf(out, n, "%s %d%%", L("电池", "Battery"), g_s.bat.present ? g_s.bat.pct : 0);
+        break;
+    case QS_POWER:
+        snprintf(out, n, "%s", L("电源选项", "Power Options"));
+        break;
+    case QS_CLOCK:
+        snprintf(out, n, "%s", L("时钟与日历", "Clock & Calendar"));
+        break;
+    }
+}
+
+static void draw_qs_toggle(float x, float cy, int on)
+{
+    float w = 24.0f, h = 13.0f;
+    float y = cy - h * 0.5f;
+    gfx_rrect(x, y, w, h, h * 0.5f, on ? C_ACCENT : RGB565(38, 54, 80), 255);
+    float kr = h * 0.5f - 1.8f;
+    float kx = on ? (x + w - h * 0.5f) : (x + h * 0.5f);
+    gfx_circle(kx, cy, kr, C_TEXT, 255);
+}
+
+static void draw_quick_row_bg(float x, float w, float ry, float rh, int sel)
+{
+    if (!sel) return;
+    gfx_rrect(x + 8.0f, ry, w - 16.0f, rh - 1.2f, 6.8f, C_HL, 255);
+    gfx_rrect_stroke(x + 8.0f, ry, w - 16.0f, rh - 1.2f, 6.8f, 1.0f, C_HL_EDGE, 210);
+    gfx_rrect(x + 12.0f, ry + (rh - 1.2f) * 0.5f - 6.0f, 2.4f, 12.0f, 1.2f, C_ACCENT, 255);
+}
+
+static void draw_qs_slider(int kind)
+{
+    gfx_rrect(38, 45, 244, 80, 11, C_CARD, 255);
+    gfx_rrect_stroke(38.5f, 45.5f, 243.0f, 79.0f, 10.5f, 1.2f, C_HL_EDGE, 230);
+    int isvol = (kind == QS_VOL);
+    int v = isvol ? g_s.vol : g_s.bright;
+    if (v < 0) v = 0;
+    if (v > 100) v = 100;
+    uint16_t accent = isvol ? C_ACCENT : C_YELLOW;
+    uint16_t ic = isvol ? (v <= 0 ? IC_SPEAKER_MUTE : IC_SPEAKER) : IC_BRIGHT;
+    gfx_icon(ic, 60.0f, 63.0f, 9.4f, accent, 255);
+    draw_text_cy(76, 63.0f, qs_name(kind), 13.0f, C_TEXT, 255, 0);
+    char val[16];
+    snprintf(val, sizeof(val), "%d%%", v);
+    draw_text_cy(266, 63.0f, val, 15.0f, accent, 255, 2);
+    float sx0 = 58.0f, sx1 = 264.0f, sy = 85.0f;
+    gfx_rrect(sx0, sy - 2.5f, sx1 - sx0, 5.0f, 2.5f, C_FAINT, 255);
+    float fill = (sx1 - sx0) * (float)v / 100.0f;
+    if (fill > 0.6f) gfx_rrect(sx0, sy - 2.5f, fill, 5.0f, 2.5f, accent, 255);
+    float kx = sx0 + fill;
+    gfx_circle(kx, sy, 5.6f, C_TEXT, 255);
+    gfx_circle(kx, sy, 2.8f, accent, 255);
+    gfx_icon(IC_ARROW_LEFT, 138.0f, 106.0f, 4.6f, C_DIMMER, 255);
+    draw_text_cy(160, 106.0f, L("调整", "Adjust"), 9.8f, C_DIMMER, 255, 1);
+    gfx_icon(IC_ARROW_RIGHT, 182.0f, 106.0f, 4.6f, C_DIMMER, 255);
+}
+
+static void draw_qs_wifi(void)
+{
+    gfx_rrect(36, 28, 248, 109, 11, C_CARD, 255);
+    gfx_rrect_stroke(36.5f, 28.5f, 247.0f, 108.0f, 10.5f, 1.2f, C_HL_EDGE, 230);
+    gfx_icon(IC_WIFI, 52.0f, 40.0f, 8.4f, g_s.wifi_en ? C_ACCENT : C_DIMMER, 255);
+    draw_text_cy(65, 40.0f, "Wi-Fi", 13.2f, C_TEXT, 255, 0);
+    char st[96];
+    if (!g_s.wifi_en) snprintf(st, sizeof(st), "%s", L("已关闭", "Off"));
+    else if (g_s.wifi_conn && g_s.ssid[0]) snprintf(st, sizeof(st), "%s · %.40s", L("已连接", "Connected"), g_s.ssid);
+    else if (g_s.wlan_up) snprintf(st, sizeof(st), "%s", L("链路已启用，未关联", "Link up, not associated"));
+    else snprintf(st, sizeof(st), "%s", L("未连接", "Not connected"));
+    draw_text_fit_cy(52, 54.0f, st, 10.0f, 216.0f, g_s.wifi_conn ? C_GREEN : C_DIM, 255, 0);
+    float ry = 66.0f, rh = 28.5f;
+    for (int i = 0; i < 2; i++) {
+        float y = ry + i * rh;
+        int sel = (g_quick_row == i);
+        draw_quick_row_bg(36, 248, y, rh, sel);
+        float cy = y + (rh - 1.2f) * 0.5f;
+        if (i == 0) {
+            draw_text_cy(52, cy, L("Wi-Fi 开关", "Wi-Fi Power"), 11.8f, sel ? C_TEXT : C_DIM, 255, 0);
+            draw_qs_toggle(246, cy, g_s.wifi_en);
+        } else {
+            draw_text_cy(52, cy, L("连接网络", "Networks"), 11.8f, sel ? C_TEXT : C_DIM, 255, 0);
+            gfx_icon(IC_ARROW_RIGHT, 261.0f, cy, 4.8f, sel ? C_ACCENT : C_DIM, 255);
+        }
+    }
+}
+
+static void draw_qs_bt(void)
+{
+    gfx_rrect(36, 27, 248, 112, 11, C_CARD, 255);
+    gfx_rrect_stroke(36.5f, 27.5f, 247.0f, 111.0f, 10.5f, 1.2f, C_HL_EDGE, 230);
+    gfx_icon(IC_BLUETOOTH, 52.0f, 38.0f, 8.2f, (g_s.bt.present && g_s.bt.powered) ? C_ACCENT : C_DIMMER, 255);
+    draw_text_cy(65, 38.0f, L("蓝牙", "Bluetooth"), 13.2f, C_TEXT, 255, 0);
+    char st[96];
+    if (!g_s.bt.present) snprintf(st, sizeof(st), "%s", L("未检测到蓝牙适配器", "No Bluetooth adapter"));
+    else if (g_s.bt.powered) {
+        if (g_s.bt.alias[0]) snprintf(st, sizeof(st), "%s · %.38s", L("已开启", "On"), g_s.bt.alias);
+        else snprintf(st, sizeof(st), "%s", L("已开启", "On"));
+    } else snprintf(st, sizeof(st), "%s", L("已关闭", "Off"));
+    draw_text_fit_cy(52, 51.0f, st, 10.0f, 216.0f, g_s.bt.powered ? C_GREEN : C_DIM, 255, 0);
+    float ry = 58.0f, rh = 25.0f;
+    static const char *zh_rows[3] = { "电源开关", "已配对设备", "扫描设备" };
+    static const char *en_rows[3] = { "Power", "Paired Devices", "Scan Devices" };
+    for (int i = 0; i < 3; i++) {
+        float y = ry + i * rh;
+        int sel = (g_quick_row == i);
+        draw_quick_row_bg(36, 248, y, rh, sel);
+        float cy = y + (rh - 1.2f) * 0.5f;
+        draw_text_cy(52, cy, cfg_lang ? en_rows[i] : zh_rows[i], 11.6f, sel ? C_TEXT : C_DIM, 255, 0);
+        if (i == 0) draw_qs_toggle(246, cy, g_s.bt.present && g_s.bt.powered);
+        else gfx_icon(IC_ARROW_RIGHT, 261.0f, cy, 4.6f, sel ? C_ACCENT : C_DIM, 255);
+    }
+}
+
+static void draw_qs_battery(void)
+{
+    gfx_rrect(36, 29, 248, 107, 11, C_CARD, 255);
+    gfx_rrect_stroke(36.5f, 29.5f, 247.0f, 106.0f, 10.5f, 1.2f, C_HL_EDGE, 230);
+    gfx_icon(IC_BATTERY, 52.0f, 40.0f, 8.8f, g_s.bat.charging ? C_GREEN : C_YELLOW, 255);
+    draw_text_cy(65, 40.0f, L("电池", "Battery"), 13.2f, C_TEXT, 255, 0);
+    if (!g_s.bat.present) {
+        draw_text_cy(160, 86.0f, L("未检测到电池", "No battery detected"), 12.0f, C_DIM, 255, 1);
+        return;
+    }
+    BatteryInfo *b = &g_s.bat;
+    char pct[16];
+    snprintf(pct, sizeof(pct), "%d%%", b->pct);
+    draw_text_cy(270, 40.0f, pct, 15.0f, b->charging ? C_GREEN : C_YELLOW, 255, 2);
+    float bx = 50.0f, bw = 220.0f, by = 51.0f;
+    gfx_rrect(bx, by, bw, 6.5f, 3.2f, C_FAINT, 255);
+    float fill = bw * clampi(b->pct, 0, 100) / 100.0f;
+    if (fill > 1.0f) gfx_rrect(bx, by, fill, 6.5f, 3.2f, b->charging ? C_GREEN : C_YELLOW, 255);
+    char status[64];
+    if (b->charging) snprintf(status, sizeof(status), "%s", L("充电中", "Charging"));
+    else if (b->full) snprintf(status, sizeof(status), "%s", L("已充满", "Full"));
+    else snprintf(status, sizeof(status), "%s", L("放电中", "Discharging"));
+    char volt[32], cur[32], temp[32];
+    snprintf(volt, sizeof(volt), "%d.%02d V", b->voltage_mv / 1000, (b->voltage_mv % 1000) / 10);
+    snprintf(cur, sizeof(cur), "%d mA", b->current_ma);
+    int tc = b->temp_c10 / 10, tf = abs(b->temp_c10 % 10);
+    snprintf(temp, sizeof(temp), "%d.%d°C", tc, tf);
+    const char *zh[4] = { "状态", "电压", "电流", "温度" };
+    const char *en[4] = { "Status", "Voltage", "Current", "Temperature" };
+    const char *vals[4] = { status, volt, cur, temp };
+    for (int i = 0; i < 4; i++) {
+        draw_kv_cy(50.0f, 67.0f + i * 15.8f, cfg_lang ? en[i] : zh[i], vals[i], 10.2f, 10.4f, 220.0f);
+    }
+}
+
+static void draw_qs_power(long long now)
+{
+    (void)now;
+    gfx_rrect(36, 33, 248, 101, 11, C_CARD, 255);
+    gfx_rrect_stroke(36.5f, 33.5f, 247.0f, 100.0f, 10.5f, 1.2f, C_HL_EDGE, 230);
+    gfx_icon(IC_POWER, 52.0f, 45.0f, 7.6f, C_ACCENT, 255);
+    draw_text_cy(65, 45.0f, L("电源", "Power"), 12.6f, C_TEXT, 255, 0);
+    static const char *zh_rows[3] = { "锁定屏幕", "重新启动", "关机" };
+    static const char *en_rows[3] = { "Lock Screen", "Reboot", "Shutdown" };
+    static const int icons[3] = { IC_LOCK, IC_REBOOT, IC_POWER };
+    for (int i = 0; i < 3; i++) {
+        float ry = 56.0f + i * 25.0f;
+        int sel = (g_quick_row == i);
+        draw_quick_row_bg(36, 248, ry, 24.0f, sel);
+        float cy = ry + 11.4f;
+        gfx_icon(icons[i], 52.0f, cy, 5.4f, sel ? C_ACCENT : C_DIM, 255);
+        draw_text_cy(64, cy, cfg_lang ? en_rows[i] : zh_rows[i], 11.8f, sel ? C_TEXT : C_DIM, 255, 0);
+        if (i == 2) gfx_icon(IC_ARROW_RIGHT, 263.0f, cy, 4.6f, sel ? C_RED : C_DIMMER, 255);
+        else gfx_icon(IC_ARROW_RIGHT, 263.0f, cy, 4.6f, sel ? C_ACCENT : C_DIMMER, 255);
+    }
+}
+
+static void draw_qs_clock(long long now)
+{
+    (void)now;
+    gfx_rrect(36, 29, 248, 107, 11, C_CARD, 255);
+    gfx_rrect_stroke(36.5f, 29.5f, 247.0f, 106.0f, 10.5f, 1.2f, C_HL_EDGE, 230);
+    struct tm tm;
+    sys_localtime(&tm);
+    gfx_icon(IC_CLOCK, 53.0f, 41.0f, 7.6f, C_ACCENT, 255);
+    draw_text_cy(66, 41.0f, L("时钟与日历", "Clock & Calendar"), 12.4f, C_TEXT, 255, 0);
+    char big[16], date[80], lunar[128], term[96];
+    snprintf(big, sizeof(big), "%02d:%02d", tm.tm_hour, tm.tm_min);
+    static const char *zwk[] = { "日", "一", "二", "三", "四", "五", "六" };
+    if (cfg_lang)
+        snprintf(date, sizeof(date), "%04d-%02d-%02d  %s", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
+                 (const char *[]){ "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" }[tm.tm_wday]);
+    else
+        snprintf(date, sizeof(date), "%04d年%02d月%02d日  星期%s", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, zwk[tm.tm_wday]);
+    draw_text_cy(160, 61.0f, big, 22.5f, C_TEXT, 255, 1);
+    draw_text_cy(160, 79.0f, date, 10.4f, C_DIM, 255, 1);
+    LunarDate ld; int has_lunar = 0;
+    if (lunar_from_solar(tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, &ld) == 0) {
+        has_lunar = 1;
+        if (cfg_lang)
+            snprintf(lunar, sizeof(lunar), "Lunar %s%s  Year of %s", ld.leap ? "leap " : "", ld.month_name, ld.zodiac);
+        else
+            snprintf(lunar, sizeof(lunar), "农历 %s%s  %s年【%s】", ld.leap ? "闰" : "", ld.month_name, ld.ganzhi, ld.zodiac);
+    } else {
+        snprintf(lunar, sizeof(lunar), "%s", L("农历日期不可用", "Lunar date unavailable"));
+    }
+    draw_text_fit_cy(160, 93.0f, lunar, 10.8f, 224.0f, C_YELLOW, 255, 1);
+    const char *st = solar_term_on(tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday);
+    if (st) {
+        if (cfg_lang) snprintf(term, sizeof(term), "Solar term: %s", st);
+        else snprintf(term, sizeof(term), "节气：%s", st);
+        draw_text_cy(160, 107.0f, term, 10.6f, C_ACCENT, 255, 1);
+    } else {
+        if (has_lunar) draw_text_fit_cy(160, 107.0f, L("二十四节气 · 农历已同步", "24 Solar Terms · Lunar calendar"), 9.6f, 224.0f, C_DIMMER, 255, 1);
+    }
+    draw_text_fit_cy(160, 121.0f, g_s.tz[0] ? g_s.tz : "Asia/Shanghai", 9.0f, 224.0f, C_DIMMER, 255, 1);
+}
+
+static void draw_app_icon(const GfxImage *im, float x, float y, float w, float h, uint8_t alpha)
+{
+    if (!im) return;
+    if (cfg_icon_style == 1) gfx_image_draw_tinted(im, x, y, w, h, alpha, C_TEXT);
+    else if (cfg_icon_style == 2) gfx_image_draw_tinted(im, x, y, w, h, alpha, C_ACCENT);
+    else gfx_image_draw(im, x, y, w, h, alpha);
+}
+
+static void draw_drawer_overlay(long long now)
+{
+    (void)now;
+    float e = g_drawer_anim;
+    if (e <= 0.01f) return;
+    if (e > 1.0f) e = 1.0f;
+    float oy = (1.0f - e) * 88.0f;
+    uint8_t dim_a = (uint8_t)(155.0f * e);
+    gfx_blend_rect_rgb(0, 26, FB_W, 118, RGB565(3, 6, 12), dim_a);
+    gfx_rrect(4, 28 + oy, 312, 114, 9, C_CARD, 255);
+    gfx_rrect_stroke(4.5f, 28.5f + oy, 311.0f, 113.0f, 8.5f, 1.2f, C_HL_EDGE, 230);
+    int n = g_draw_n;
+    if (n <= 0) return;
+    int per = 10;
+    int pages = (n + per - 1) / per;
+    int sel = clampi(g_drawer_sel, 0, n - 1);
+    int page = sel / per;
+    if (page >= pages) page = pages - 1;
+    draw_text_cy(16, 39.0f + oy, L("全部应用", "All Apps"), 11.6f, C_DIM, 255, 0);
+    char pgbuf[24];
+    snprintf(pgbuf, sizeof(pgbuf), "%d / %d", page + 1, pages);
+    draw_text_cy(304, 39.0f + oy, pgbuf, 9.8f, C_DIMMER, 255, 2);
+    gfx_line(14, 46.0f + oy, 306, 46.0f + oy, 1.0f, C_CARD_EDGE, 170);
+    int start = page * per;
+    for (int i = 0; i < per; i++) {
+        int idx = start + i;
+        if (idx >= n) break;
+        int row = i / 5, col = i % 5;
+        float cx = 8.0f + col * 59.2f + 29.6f;
+        float ry = 48.0f + row * 45.3f + oy;
+        int is_sel = (idx == sel);
+        float s = 55.2f;
+        if (is_sel) {
+            gfx_rrect(cx - s * 0.5f, ry, s, 43.0f, 7.0f, C_HL, 255);
+            gfx_rrect_stroke(cx - s * 0.5f, ry, s, 43.0f, 7.0f, 1.2f, C_ACCENT, 220);
+        }
+        const AppEntry *a = &g_apps[g_draw_ids[idx]];
+        const GfxImage *im = a->small ? a->small : a->big;
+        float isz = 27.0f;
+        if (im) draw_app_icon(im, cx - isz * 0.5f, ry + 3.0f, isz, isz, 255);
+        else gfx_rrect(cx - 13.5f, ry + 3.0f, 27.0f, 27.0f, 5.0f, C_HL, 255);
+        if (a->fav) draw_text_cy((int)(cx + 15.0f), ry + 10.0f, "★", 7.4f, C_YELLOW, 245, 0);
+        draw_text_fit_cy((int)cx, ry + 36.2f, app_display_name(a), 9.5f, 53.0f,
+                         is_sel ? C_TEXT : C_DIM, 255, 1);
+    }
+}
+
+static void draw_app_menu(long long now)
+{
+    (void)now;
+    if (!g_app_menu_open || g_app_menu_app < 0 || g_app_menu_app >= g_app_n) return;
+    gfx_blend_rect_rgb(0, 0, FB_W, FB_H, RGB565(3, 6, 12), 170);
+    float x = 64, y = 14, w = 192, h = 146;
+    gfx_rrect(x, y, w, h, 11, C_CARD, 255);
+    gfx_rrect_stroke(x + 0.5f, y + 0.5f, w - 1.0f, h - 1.0f, 10.5f, 1.2f, C_ACCENT, 230);
+    draw_text_fit_cy(160, y + 13.0f, app_display_name(&g_apps[g_app_menu_app]), 11.8f, w - 28, C_TEXT, 255, 1);
+    gfx_line(x + 10, y + 23.0f, x + w - 10, y + 23.0f, 1.0f, C_CARD_EDGE, 200);
+    int n = app_menu_count();
+    for (int i = 0; i < n; i++) {
+        float ry = y + 27.0f + i * 16.4f;
+        int sel = (i == g_app_menu_sel);
+        if (sel) {
+            gfx_rrect(x + 7, ry, w - 14, 14.6f, 5.0f, C_HL, 255);
+            gfx_rrect_stroke(x + 7.5f, ry + 0.5f, w - 15, 13.6f, 4.5f, 1.0f, C_ACCENT, 220);
+        }
+        draw_text_fit_cy(79, ry + 7.3f, app_menu_label(i), 10.8f, w - 36, sel ? C_TEXT : C_DIM, 255, 0);
+    }
+    Hint lh[] = { { IC_ARROW_UP, "", "" }, { IC_ARROW_DOWN, "", L("选择", "Select") } };
+    Hint rh[] = { { 0, "Enter", L("确认", "Confirm") }, { 0, "Esc", L("返回", "Back") } };
+    draw_bottom(lh, 2, rh, 2);
+}
+
+static void render_home(long long now)
+{
+    int n = g_car_n;
+    draw_bg();
+    const char *bar_title = NULL;
+    char qbuf[128];
+    if (g_drawer_open) bar_title = L("应用", "Apps");
+    else if (g_bar_focus) {
+        qs_value_label(g_bar_focus, qbuf, sizeof(qbuf));
+        bar_title = qbuf;
+    }
+    draw_topbar(bar_title, now);
+    if (g_bar_focus && !g_drawer_open)
+        gfx_rrect_stroke(4.5f, 3.5f, 311.0f, 20.0f, 9.5f, 1.3f, C_ACCENT, 200);
+    if (g_drawer_open || g_drawer_anim > 0.01f) {
+        draw_drawer_overlay(now);
+        if (g_app_menu_open) { draw_app_menu(now); return; }
+        Hint dl[] = { { IC_ARROW_UP, "", "" }, { IC_ARROW_DOWN, "", L("选择", "Select") } };
+        Hint dr[] = { { 0, "Enter", L("打开", "Open") }, { 0, "Esc", L("关闭", "Close") } };
+        draw_bottom(dl, 2, dr, 2);
+        return;
+    }
+    if (g_quick_kind) {
+        int qk = g_quick_kind;
+        if (qk == QS_WIFI || qk == QS_BT || qk == QS_BATT || qk == QS_POWER || qk == QS_CLOCK) g_quick_row = clampi(g_quick_row, 0, 5);
+        float a = g_quick_anim < 0.0f ? 0.0f : (g_quick_anim > 1.0f ? 1.0f : g_quick_anim);
+        uint8_t dim = (uint8_t)(145.0f * a);
+        gfx_blend_rect_rgb(0, 26, FB_W, 118, RGB565(3, 6, 12), dim);
+        gfx_set_clip(0, 26, FB_W, 118.0f * a);
+        if (qk == QS_BRIGHT || qk == QS_VOL) draw_qs_slider(qk);
+        else if (qk == QS_WIFI) draw_qs_wifi();
+        else if (qk == QS_BT) draw_qs_bt();
+        else if (qk == QS_BATT) draw_qs_battery();
+        else if (qk == QS_POWER) draw_qs_power(now);
+        else if (qk == QS_CLOCK) draw_qs_clock(now);
+        gfx_reset_clip();
+        if (qk == QS_BRIGHT || qk == QS_VOL) {
+            Hint ql[] = { { IC_ARROW_LEFT, "", "" }, { IC_ARROW_RIGHT, "", L("调整", "Adjust") } };
+            Hint qr[] = { { 0, "Enter", L("完成", "Done") }, { 0, "Esc", L("返回", "Back") } };
+            draw_bottom(ql, 2, qr, 2);
+        } else if (qk == QS_BATT) {
+            Hint ql[] = { { IC_ARROW_UP, "", "" }, { IC_ARROW_DOWN, "", L("选择", "Select") } };
+            Hint qr[] = { { 0, "Enter", L("详情", "Info") }, { 0, "Esc", L("返回", "Back") } };
+            draw_bottom(ql, 2, qr, 2);
+        } else if (qk == QS_CLOCK) {
+            Hint ql[] = { { 0, "", "" } };
+            Hint qr[] = { { 0, "Enter", L("时间设置", "Time Info") }, { 0, "Esc", L("返回", "Back") } };
+            draw_bottom(ql, 0, qr, 2);
+        } else {
+            Hint ql[] = { { IC_ARROW_UP, "", "" }, { IC_ARROW_DOWN, "", L("选择", "Select") } };
+            Hint qr[] = { { 0, "Enter", L("确认", "Confirm") }, { 0, "Esc", L("返回", "Back") } };
+            draw_bottom(ql, 2, qr, 2);
+        }
+        return;
+    }
+    car_eval(now);
+    g_home_sel = n > 0 ? ((g_home_target % n) + n) % n : 0;
+    /* order: draw farthest first */
+    int order[MAX_APPS];
+    float dist[MAX_APPS];
+    int on = 0;
+    for (int i = 0; i < n; i++) {
+        /* Position is offset from the selected index: next app (i+1) sits
+         * to the right, so increasing g_car_pos slides icons left. */
+        float d = (float)i - g_car_pos;
+        d -= roundf(d / (float)n) * (float)n;
+        if (fabsf(d) < 2.5f) {
+            order[on] = i;
+            dist[on] = d;
+            on++;
+        }
+    }
+    for (int i = 0; i < on; i++)
+        for (int j = i + 1; j < on; j++)
+            if (fabsf(dist[j]) > fabsf(dist[i])) {
+                int ti = order[i]; order[i] = order[j]; order[j] = ti;
+                float td = dist[i]; dist[i] = dist[j]; dist[j] = td;
+            }
+    const float base_cy = 72.0f;
+    const float spacing = 56.0f;
+    for (int k = 0; k < on; k++) {
+        int i = order[k];
+        float d = dist[k];
+        float ad = fabsf(d);
+        /* RGSP-style rail: selected item lifts and enlarges while the
+         * neighbours shrink and stay fully readable; at least 5 slots fit. */
+        float sel_prox = 1.0f - fminf(1.0f, ad * 1.05f);
+        if (sel_prox < 0.0f) sel_prox = 0.0f;
+        float lift = 13.0f * sel_prox;
+        float scale = (ad < 0.02f) ? 1.12f : (1.0f - fminf(ad, 1.7f) * 0.085f);
+        float size = 54.0f * scale;
+        float half = size * 0.5f;
+        float cx = 160.0f + d * spacing;
+        float cy = base_cy - lift;
+        float rad = size * 0.27f;
+        uint8_t alpha = (uint8_t)(255.0f * (1.0f - 0.11f * fminf(ad, 2.0f)));
+        int selected = (ad < 0.45f);
+        if (selected) {
+            /* soft drop shadow below the lifted tile */
+            gfx_rrect(cx - half + 5.0f, cy + half - 1.0f, size - 10.0f, 11.0f, 5.5f, RGB565(2, 5, 11), 120);
+        }
+        if (ad < 0.72f) {
+            float gl = 1.0f - ad / 0.72f;
+            for (int g = 0; g < 3; g++) {
+                float ex = 1.4f + g * 1.8f;
+                gfx_rrect_stroke(cx - half - ex, cy - half - ex, size + ex * 2, size + ex * 2,
+                                 rad + ex, 1.4f, C_ACCENT, (uint8_t)((58 - g * 14) * gl));
+            }
+        }
+        uint16_t fill = selected ? C_HL : C_CARD;
+        uint16_t edge = selected ? C_HL_EDGE : C_CARD_EDGE;
+        float lw = selected ? 2.1f : 1.5f;
+        gfx_rrect(cx - half, cy - half, size, size, rad, fill, alpha);
+        gfx_rrect_stroke(cx - half, cy - half, size, size, rad, lw, edge, alpha);
+        if (selected) {
+            gfx_rrect_stroke(cx - half + 2.0f, cy - half + 2.0f, size - 4.0f, size - 4.0f,
+                             rad - 2.0f, 1.0f, C_ACCENT, 120);
+        }
+        float isz = size * 0.80f;
+        const AppEntry *a = &g_apps[g_car_ids[i]];
+        const GfxImage *im = (isz >= 38.0f) ? a->big : a->small;
+        if (!im) im = a->small ? a->small : a->big;
+        if (im) draw_app_icon(im, cx - isz * 0.5f, cy - isz * 0.5f, isz, isz, alpha);
+        else gfx_rrect(cx - isz * 0.5f + 3, cy - isz * 0.5f + 3, isz - 6, isz - 6, 6, C_HL, alpha);
+        if (a->fav && selected) draw_text_cy((int)(cx + half - 8.0f), cy - half + 8.0f, "★", 7.0f, C_YELLOW, alpha, 0);
+    }
+    /* label */
+    if (n > 0) {
+        const AppEntry *selapp = &g_apps[g_car_ids[g_home_sel]];
+        const char *nm = app_display_name(selapp);
+        char lbuf[128];
+        if (selapp->fav) snprintf(lbuf, sizeof(lbuf), "★ %s", nm);
+        else snprintf(lbuf, sizeof(lbuf), "%s", nm);
+        draw_text_fit_cy(160, 115.0f, lbuf, 16.0f, 300.0f, C_TEXT, 255, 1);
+    }
+    /* dots */
+    if (n > 1) {
+        float sp = n > 22 ? 3.6f : (n > 14 ? 4.6f : 6.0f);
+        float start = 160.0f - (n - 1) * sp * 0.5f;
+        for (int i = 0; i < n; i++) {
+            float x = start + i * sp;
+            if (i == g_home_sel) {
+                gfx_rrect(x - 5.5f, 131.8f, 11.0f, 4.4f, 2.2f, C_YELLOW, 255);
+            } else {
+                gfx_circle(x, 134.0f, 1.6f, RGB565(58, 74, 100), 255);
+            }
+        }
+    }
+    if (g_app_menu_open) { draw_app_menu(now); return; }
+    if (g_bar_focus) {
+        Hint lh[] = { { IC_ARROW_LEFT, "", "" }, { IC_ARROW_RIGHT, "", L("选择", "Select") } };
+        Hint rh[] = { { 0, "Enter", L("快捷设置", "Quick") }, { 0, "Tab", L("首页", "Home") } };
+        draw_bottom(lh, 2, rh, 2);
+    } else {
+        Hint lh[] = { { IC_ARROW_LEFT, "", "" }, { IC_ARROW_RIGHT, "", L("选择", "Select") },
+                      { IC_ARROW_DOWN, "", L("抽屉", "Drawer") } };
+        Hint rh[] = { { 0, "Enter", L("打开", "Open") }, { 0, "Tab", L("顶栏", "Top Bar") } };
+        draw_bottom(lh, 3, rh, 2);
+    }
+}
+
+/* ======================== value getters ======================== */
+static int item_is_toggle(int id)
+{
+    switch (id) {
+    case IT_WIFI_EN: case IT_ETH_EN: case IT_BT_POWER: case IT_BT_DISC:
+    case IT_BT_NAMED: case IT_ADB:
+    case IT_KB_EXT: case IT_EXT5V: case IT_GROVE5V: case IT_NTP: case IT_KEYSOUND:
+        return 1;
+    default: return 0;
+    }
+}
+
+static int item_toggle_get(int id)
+{
+    switch (id) {
+    case IT_WIFI_EN: return g_s.wifi_en;
+    case IT_ETH_EN: return cfg_eth_on;
+    case IT_BT_POWER: return (g_s.bt.present && g_s.bt.powered);
+    case IT_BT_DISC: return g_s.bt.discoverable;
+    case IT_BT_NAMED: return cfg_bt_named_only;
+    case IT_ADB: return g_adb.enabled;
+    case IT_KB_EXT: return cfg_external_kb;
+    case IT_EXT5V: return g_s.ext5v;
+    case IT_GROVE5V: return g_s.grove5v;
+    case IT_NTP: return g_s.ntp;
+    case IT_KEYSOUND: return cfg_sound;
+    }
+    return 0;
+}
+
+static void item_toggle_set(int id, int on, long long now)
+{
+    switch (id) {
+    case IT_WIFI_EN: {
+        int rc = sys_wifi_set_enabled(on);
+        if (rc != 0) toast_set(now, "%s", L("操作失败", "Operation failed"));
+        if (!on) g_s.ssid[0] = 0;
+        status_refresh_light();
+        if (on) sys_wifi_rescan_async();
+        break;
+    }
+    case IT_ETH_EN:
+        sys_eth_set_enabled(on);
+        break;
+    case IT_BT_POWER: {
+        sys_bt_set_powered(on);
+        BtInfo bi;
+        if (sys_bt_info(&bi) == 0) g_s.bt = bi;
+        else { g_s.bt.powered = on; }
+        if (on && !g_s.bt.powered)
+            toast_set(now, "%s", L("无法开启蓝牙（可能被射频开关阻止）", "Cannot power on Bluetooth (rfkill blocked?)"));
+        break;
+    }
+    case IT_KEYSOUND:
+        cfg_sound = on ? 1 : 0;
+        cfg_save();
+        audio_set_enabled(cfg_sound);
+        if (cfg_sound) audio_play(SND_SELECT);
+        break;
+    case IT_BT_DISC: {
+        sys_bt_set_discoverable(on);
+        g_s.bt.discoverable = on;
+        break;
+    }
+    case IT_BT_NAMED:
+        cfg_bt_named_only = on ? 1 : 0;
+        cfg_save();
+        break;
+    case IT_ADB: {
+        int rc = sys_adb_set(on);
+        if (rc == 0) {
+            sys_adb_status(&g_adb);
+            if (!g_adb.valid) { g_adb.valid = 1; g_adb.enabled = on; }
+            toast_set(now, "%s", on ? L("ADB 已开启（可能需要重启）", "ADB enabled (reboot may be needed)")
+                                    : L("ADB 已关闭", "ADB disabled"));
+        } else {
+            toast_set(now, "%s", L("ADB 设置失败（需要权限）", "ADB change failed (permission?)"));
+        }
+        break;
+    }
+    case IT_KB_EXT:
+        cfg_external_kb = on ? 1 : 0;
+        cfg_save();
+        break;
+    case IT_EXT5V:
+        sys_led_set("ext_5v_out", on);
+        g_s.ext5v = sys_led_get("ext_5v_out");
+        break;
+    case IT_GROVE5V:
+        sys_led_set("grove_5v_out", on);
+        g_s.grove5v = sys_led_get("grove_5v_out");
+        break;
+    case IT_NTP: {
+        int rc = sys_ntp_set(on);
+        if (rc != 0) toast_set(now, "%s", L("操作失败（需要权限）", "Failed (permission?)"));
+        else g_s.ntp = on;
+        break;
+    }
+    }
+}
+
+static int item_choice_cur(int id)
+{
+    switch (id) {
+    case IT_DARKTIME: return cfg_dark_time;
+    case IT_FONT: return cfg_font;
+    case IT_LANG: return cfg_lang;
+    case IT_THEME: return cfg_theme;
+    case IT_ICONSTYLE: return cfg_icon_style;
+    }
+    return 0;
+}
+static int item_choice_count(int id)
+{
+    if (id == IT_LANG) return 2;
+    if (id == IT_FONT) return 8;
+    if (id == IT_THEME) return 2;
+    if (id == IT_ICONSTYLE) return 3;
+    return 7;
+}
+static const char *item_choice_label(int id, int idx, int shortform)
+{
+    if (id == IT_LANG) return lang_opt(idx, shortform);
+    if (id == IT_FONT) return font_opt(idx, shortform);
+    if (id == IT_THEME) {
+        static const char *zh[] = { "深色", "浅色" }, *en[] = { "Dark", "Light" };
+        if (idx < 0 || idx > 1) idx = 0;
+        return cfg_lang ? en[idx] : zh[idx];
+    }
+    if (id == IT_ICONSTYLE) {
+        static const char *zh[] = { "原版彩色", "单色线稿", "主题强调色" };
+        static const char *en[] = { "Original Color", "Mono", "Accent" };
+        if (idx < 0 || idx > 2) idx = 0;
+        return cfg_lang ? en[idx] : zh[idx];
+    }
+    return shortform ? dark_opt_short(idx) : dark_opt_long(idx);
+}
+static void item_choice_set(int id, int idx, long long now)
+{
+    if (id == IT_DARKTIME) {
+        cfg_dark_time = clampi(idx, 0, 6);
+        cfg_save();
+        g_last_activity = now;
+    } else if (id == IT_FONT) {
+        cfg_font = clampi(idx, 0, 7);
+        cfg_save();
+        apply_font_profile(cfg_font);
+    } else if (id == IT_LANG) {
+        cfg_lang = clampi(idx, 0, 1);
+        cfg_save();
+    } else if (id == IT_THEME) {
+        cfg_theme = clampi(idx, 0, 1);
+        cfg_save();
+        gfx_theme_set(cfg_theme);
+    } else if (id == IT_ICONSTYLE) {
+        cfg_icon_style = clampi(idx, 0, 2);
+        cfg_save();
+    }
+}
+
+/* ======================== info pages ======================== */
+static void info_add(const char *fmt, ...)
+{
+    if (g_info_n >= 24) return;
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(g_info[g_info_n], sizeof(g_info[0]), fmt, ap);
+    va_end(ap);
+    g_info_n++;
+}
+
+static void build_info(int kind)
+{
+    g_info_n = 0;
+    if (kind == INFO_BATTERY) {
+        BatteryInfo b = g_s.bat;
+        if (!b.present) { info_add("%s", L("未检测到电池", "No battery detected")); return; }
+        const char *st = b.charging ? L("充电中", "Charging") : (b.full ? L("已充满", "Full") : L("放电中", "Discharging"));
+        if (cfg_lang) {
+            info_add("Charge: %d%% (%s)", b.pct, st);
+            info_add("Remaining: %d mAh", b.remain_mah);
+            info_add("Full: %d mAh", b.full_mah);
+            info_add("Voltage: %.3f V", b.voltage_mv / 1000.0);
+            info_add("Current: %d mA", b.current_ma);
+            info_add("Temperature: %.1f C", b.temp_c10 / 10.0);
+            info_add("Status: %s", st);
+            info_add("Gauge: BQ27220");
+            info_add("Battery: 3.7 V Li-ion (Zero)");
+        } else {
+            info_add("电量: %d%%（%s）", b.pct, st);
+            info_add("剩余容量: %d mAh", b.remain_mah);
+            info_add("满电容量: %d mAh", b.full_mah);
+            info_add("电压: %.3f V", b.voltage_mv / 1000.0);
+            info_add("电流: %d mA", b.current_ma);
+            info_add("温度: %.1f °C", b.temp_c10 / 10.0);
+            info_add("状态: %s", st);
+            info_add("电量计: BQ27220");
+            info_add("电池: 3.7V 锂离子电池");
+        }
+    } else if (kind == INFO_ETH) {
+        info_add("%s: %s", L("当前设置", "Setting"), cfg_eth_on ? L("已启用", "Enabled") : L("已禁用", "Disabled"));
+        char lines[8][96];
+        int n = sys_eth_info(lines, 8);
+        for (int i = 0; i < n; i++) info_add("%s", lines[i]);
+        if (!cfg_lang) info_add("提示: 无线网络请在 Wi-Fi 菜单设置");
+    } else if (kind == INFO_TIME) {
+        struct tm tm;
+        sys_localtime(&tm);
+        static const char *wd_zh[] = { "日", "一", "二", "三", "四", "五", "六" };
+        static const char *wd_en[] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
+        if (cfg_lang) {
+            info_add("Local time: %04d-%02d-%02d %02d:%02d:%02d",
+                     tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
+            info_add("Date: %s, %s %d, %d", wd_en[tm.tm_wday], tm.tm_mon == 0 ? "Jan" : (tm.tm_mon == 1 ? "Feb" : (tm.tm_mon == 2 ? "Mar" : (tm.tm_mon == 3 ? "Apr" : (tm.tm_mon == 4 ? "May" : (tm.tm_mon == 5 ? "Jun" : (tm.tm_mon == 6 ? "Jul" : (tm.tm_mon == 7 ? "Aug" : (tm.tm_mon == 8 ? "Sep" : (tm.tm_mon == 9 ? "Oct" : (tm.tm_mon == 10 ? "Nov" : "Dec")))))))))), tm.tm_mday, tm.tm_year + 1900);
+            info_add("Time zone: %s", g_s.tz[0] ? g_s.tz : "UTC");
+            info_add("Network time: %s", g_s.ntp ? "On" : "Off");
+            info_add("Clock synced: %s", g_s.synced ? "Yes" : "No");
+            info_add("RTC: %s", g_s.rtc ? "Present (/dev/rtc0)" : "Not found");
+            info_add("Note: RTC has no backup battery.");
+        } else {
+            info_add("本地时间: %04d-%02d-%02d %02d:%02d:%02d",
+                     tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
+            info_add("日期: %04d年%d月%d日 星期%s",
+                     tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, wd_zh[tm.tm_wday]);
+            info_add("时区: %s", g_s.tz[0] ? g_s.tz : "UTC");
+            info_add("网络时间: %s", g_s.ntp ? "开" : "关");
+            info_add("时间同步: %s", g_s.synced ? "是" : "否");
+            info_add("RTC 时钟: %s", g_s.rtc ? "已检测到 (/dev/rtc0)" : "未检测到");
+            info_add("提示: RTC 无备用电池，断网后时间可能不准。");
+        }
+    } else if (kind == INFO_STORAGE) {
+        char used[32], total[32], avail[32], fs[32];
+        sys_storage_info(used, sizeof(used), total, sizeof(total), avail, sizeof(avail), fs, sizeof(fs));
+        double u = atof(used), t = atof(total);
+        int pct = t > 0 ? (int)(u * 100.0 / t + 0.5) : 0;
+        if (cfg_lang) {
+            info_add("Filesystem: %s", fs);
+            info_add("Used: %s", used);
+            info_add("Total: %s", total);
+            info_add("Available: %s", avail);
+            info_add("Usage: %d%%", pct);
+            info_add("Mount point: /");
+            info_add("Note: rootfs expands on first boot.");
+        } else {
+            info_add("文件系统: %s", fs);
+            info_add("已用: %s", used);
+            info_add("总计: %s", total);
+            info_add("可用: %s", avail);
+            info_add("使用率: %d%%", pct);
+            info_add("挂载点: /");
+            info_add("提示: 首次开机时根分区自动扩展。");
+        }
+    } else if (kind == INFO_USER) {
+        char user[64], host[128];
+        sys_account_info(user, sizeof(user), host, sizeof(host));
+        if (cfg_lang) {
+            info_add("Username: %s", user);
+            info_add("Hostname: %s", host);
+            info_add("Password changes are not supported.");
+            info_add("Launcher account UID: %d", (int)getuid());
+            info_add("Note: Settings only displays account information; no password is stored by the launcher.");
+        } else {
+            info_add("用户名: %s", user);
+            info_add("主机名: %s", host);
+            info_add("不支持修改密码");
+            info_add("启动器账号 UID: %d", (int)getuid());
+            info_add("提示: 本页仅显示账号信息，启动器不存储密码，也不修改账号密码。");
+        }
+    } else if (kind == INFO_ADB) {
+        AdbInfo a = g_adb;
+        if (!a.valid) {
+            info_add("%s", L("无法读取 ADB 状态（缺少权限或 helper）", "ADB status unavailable (permission/helper?)"));
+        } else {
+            if (cfg_lang) {
+                info_add("ADB: %s", a.enabled ? "Enabled" : "Disabled");
+                info_add("adbd: %s", a.active ? "Running" : "Stopped");
+                info_add("USB mode: %s", a.peripheral ? "Peripheral (device)" : "Host");
+                info_add("Authorized hosts: %d", a.auths);
+                info_add("1. Slide left switch: OTG -> USB");
+                info_add("2. Turn off USB hub & peripherals");
+                info_add("3. Connect cable to top-right USB-C port");
+                info_add("4. On PC: run adb devices");
+                info_add("Note: enabling ADB reboots the device.");
+            } else {
+                info_add("ADB: %s", a.enabled ? "已开启" : "已关闭");
+                info_add("adbd 服务: %s", a.active ? "运行中" : "已停止");
+                info_add("USB 模式: %s", a.peripheral ? "设备 (peripheral)" : "主机 (host)");
+                info_add("已授权主机: %d", a.auths);
+                info_add("1. 左侧拨动开关：OTG → USB");
+                info_add("2. 关闭 USB Hub 与外设供电");
+                info_add("3. 连接右上角 USB-C 接口");
+                info_add("4. 电脑执行 adb devices");
+                info_add("提示: 开启 ADB 后设备会重启。");
+            }
+        }
+    } else if (kind == INFO_DEVICE) {
+        /* rendered by render_device_info() */
+    } else if (kind == INFO_ABOUT) {
+        AboutInfo ai;
+        sys_about_info(&ai);
+        int up_m = ai.uptime_s / 60;
+        if (cfg_lang) {
+            info_add("Cardputer Zero Launcher");
+            info_add("Version: 1.0 (native C, direct framebuffer)");
+            info_add("Device: %s", ai.hostname[0] ? ai.hostname : "M5StackZero");
+            info_add("Kernel: %s %s", ai.sysname, ai.release);
+            info_add("IP address: %s", ai.ip);
+            info_add("Uptime: %d min %d s", up_m, ai.uptime_s % 60);
+            info_add("UI: Chinese / English (switch in Settings)");
+            info_add("License: MIT");
+            info_add("Icons & font: Cardputer Zero official assets");
+            info_add("PNG: stb_image (MIT/Public Domain)");
+            info_add("Text: stb_truetype (MIT/Public Domain)");
+        } else {
+            info_add("Cardputer Zero 启动器");
+            info_add("版本: 1.0（原生 C，直写帧缓冲）");
+            info_add("设备: %s", ai.hostname[0] ? ai.hostname : "M5StackZero");
+            info_add("内核: %s %s", ai.sysname, ai.release);
+            info_add("IP 地址: %s", ai.ip);
+            info_add("运行时间: %d 分 %d 秒", up_m, ai.uptime_s % 60);
+            info_add("界面: 简体中文 / English（设置中切换）");
+            info_add("许可: MIT");
+            info_add("图标与字体: Cardputer Zero 官方资源");
+            info_add("图像解码: stb_image (MIT/Public Domain)");
+            info_add("文字渲染: stb_truetype (MIT/Public Domain)");
+        }
+    }
+}
+
+static const char *info_title(int kind)
+{
+    switch (kind) {
+    case INFO_BATTERY: return L("电池信息", "Battery Info");
+    case INFO_ETH: return L("以太网信息", "Ethernet Info");
+    case INFO_TIME: return L("日期与时间", "Date & Time");
+    case INFO_STORAGE: return L("存储空间", "Storage");
+    case INFO_ABOUT: return L("关于与许可", "About & Licenses");
+    case INFO_DEVICE: return L("设备信息", "Device Info");
+    case INFO_USER: return L("用户信息", "User Info");
+    case INFO_ADB: return L("ADB 指南", "ADB Guide");
+    }
+    return L("信息", "Info");
+}
+
+/* ======================== page stack ======================== */
+static Page *top(void) { return &g_st[g_sp - 1]; }
+static void push_page(const Page *p)
+{
+    if (g_sp < 8) g_st[g_sp++] = *p;
+}
+static void pop_page(void)
+{
+    if (g_sp > 1) g_sp--;
+}
+
+static void open_cats(long long now)
+{
+    home_overlay_reset();
+    status_refresh_heavy(now, 0);
+    Page p;
+    memset(&p, 0, sizeof(p));
+    p.kind = PAGE_CATS;
+    p.sel = 0; p.top = 0;
+    push_page(&p);
+}
+
+static void open_items(int cat, long long now)
+{
+    if (cat == CAT_WIFI) status_refresh_heavy(now, 0);
+    if (cat == CAT_BT) { BtInfo bi; if (sys_bt_info(&bi) == 0) g_s.bt = bi; }
+    if (cat == CAT_DEV) sys_adb_status(&g_adb);
+    if (cat == CAT_TIME) { g_s.ntp = sys_ntp_get(); sys_timezone(g_s.tz, sizeof(g_s.tz)); }
+    status_refresh_light();
+    Page p;
+    memset(&p, 0, sizeof(p));
+    p.kind = PAGE_ITEMS;
+    p.cat = cat;
+    p.sel = 0; p.top = 0;
+    push_page(&p);
+}
+
+static void open_choice(int cat, int item_idx, long long now)
+{
+    (void)now;
+    const ItemDef *it = &g_cat_items[cat].items[item_idx];
+    Page p;
+    memset(&p, 0, sizeof(p));
+    p.kind = PAGE_CHOICE;
+    p.cat = cat;
+    p.item_idx = item_idx;
+    p.sel = item_choice_cur(it->id);
+    p.top = 0;
+    push_page(&p);
+}
+
+static void open_text(int kind, const char *title, const char *label, const char *prefill, const char *hint, long long now)
+{
+    (void)now;
+    g_text_kind = kind;
+    snprintf(g_text_title, sizeof(g_text_title), "%s", title);
+    snprintf(g_text_label, sizeof(g_text_label), "%s", label);
+    snprintf(g_text_hint, sizeof(g_text_hint), "%s", hint);
+    snprintf(g_text_buf, sizeof(g_text_buf), "%s", prefill ? prefill : "");
+    g_text_len = (int)strlen(g_text_buf);
+    g_text_blink = 1;
+    g_text_blink_t = now;
+    Page p;
+    memset(&p, 0, sizeof(p));
+    p.kind = PAGE_TEXT;
+    push_page(&p);
+}
+
+static void open_info(int kind, long long now)
+{
+    home_overlay_reset();
+    if (kind == INFO_TIME) status_refresh_heavy(now, 1);
+    else if (kind == INFO_BATTERY) status_refresh_light();
+    else if (kind == INFO_ADB) sys_adb_status(&g_adb);
+    build_info(kind);
+    Page p;
+    memset(&p, 0, sizeof(p));
+    p.kind = PAGE_INFO;
+    p.info_kind = kind;
+    p.sel = 0; p.top = 0;
+    push_page(&p);
+}
+
+static void wifi_reload(void)
+{
+    g_wifi_n = sys_wifi_scan(g_wifi, 32);
+    if (g_wifi_sel >= g_wifi_n) g_wifi_sel = g_wifi_n > 0 ? g_wifi_n - 1 : 0;
+    if (g_wifi_sel < 0) g_wifi_sel = 0;
+    if (g_wifi_top > g_wifi_sel) g_wifi_top = g_wifi_sel;
+    if (g_wifi_sel >= g_wifi_top + UI_ROWS) g_wifi_top = g_wifi_sel - UI_ROWS + 1;
+    if (g_wifi_top < 0) g_wifi_top = 0;
+}
+
+static void open_wifi(long long now)
+{
+    home_overlay_reset();
+    status_refresh_light();
+    g_wifi_sel = 0; g_wifi_top = 0;
+    wifi_reload();
+    if (g_s.wifi_en) {
+        sys_wifi_rescan_async();
+        g_wifi_pending = 1;
+        g_wifi_t = now + 1400;
+    } else {
+        g_wifi_pending = 0;
+    }
+    Page p;
+    memset(&p, 0, sizeof(p));
+    p.kind = PAGE_WIFI;
+    push_page(&p);
+}
+
+static void bt_normalize_mac(const char *s, char *out, size_t cap)
+{
+    size_t n = 0;
+    if (!cap) return;
+    out[0] = 0;
+    if (!s) return;
+    for (const char *p = s; *p; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (c == ':' || c == '-' || c == '_' || isspace(c)) continue;
+        if (!isxdigit(c)) { out[0] = 0; return; }
+        if (n + 1 < cap) out[n++] = (char)toupper(c);
+    }
+    out[n] = 0;
+}
+
+static int bt_hide_named_only(const BtDev *d)
+{
+    if (!d->name[0]) return 1;
+    char nm[96], mac[40];
+    bt_normalize_mac(d->name, nm, sizeof(nm));
+    if (!nm[0]) return 1;
+    bt_normalize_mac(d->mac, mac, sizeof(mac));
+    if (mac[0] && strcmp(nm, mac) == 0) return 1;
+    if (strlen(nm) == 12) return 1;
+    return 0;
+}
+
+static void bt_filter_named_only(void)
+{
+    if (!cfg_bt_named_only) return;
+    int w = 0;
+    for (int i = 0; i < g_bt_n; i++) {
+        if (!bt_hide_named_only(&g_bt[i])) g_bt[w++] = g_bt[i];
+    }
+    g_bt_n = w;
+}
+
+static void open_bt_list(int scan, long long now)
+{
+    home_overlay_reset();
+    if (scan) {
+        g_busy = L("正在扫描蓝牙设备…", "Scanning Bluetooth…");
+        if (sys_present_cb) sys_present_cb();
+        g_bt_n = sys_bt_scan(g_bt, 24, 0);
+        g_busy = NULL;
+    } else {
+        g_bt_n = sys_bt_scan(g_bt, 24, 1);
+    }
+    bt_filter_named_only();
+    g_bt_mode = scan ? 1 : 0;
+    g_bt_sel = 0; g_bt_top = 0; g_bt_connected_idx = -1;
+    Page p;
+    memset(&p, 0, sizeof(p));
+    p.kind = PAGE_BT;
+    push_page(&p);
+    (void)now;
+}
+
+static int days_in_month(int year, int mon)
+{
+    static const int dim[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    if (mon < 1) mon = 1;
+    if (mon > 12) mon = 12;
+    if (mon == 2) {
+        int leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+        return leap ? 29 : 28;
+    }
+    return dim[mon - 1];
+}
+
+static void open_time_set(long long now)
+{
+    struct tm tm;
+    sys_localtime(&tm);
+    g_ts_vals[0] = tm.tm_year + 1900;
+    g_ts_vals[1] = tm.tm_mon + 1;
+    g_ts_vals[2] = tm.tm_mday;
+    g_ts_vals[3] = tm.tm_hour;
+    g_ts_vals[4] = tm.tm_min;
+    g_ts_field = 0;
+    Page p;
+    memset(&p, 0, sizeof(p));
+    p.kind = PAGE_TIMESET;
+    push_page(&p);
+    (void)now;
+}
+
+static void open_confirm(int action)
+{
+    Page p;
+    memset(&p, 0, sizeof(p));
+    p.kind = PAGE_CONFIRM;
+    p.confirm_action = action;
+    p.sel = 0;
+    push_page(&p);
+}
+
+/* returns 1 if dirty */
+static int confirm_execute(int action, long long now)
+{
+    if (action == CA_TIME) {
+        g_busy = L("正在设置时间…", "Setting time…");
+        if (sys_present_cb) sys_present_cb();
+        sys_ntp_set(0);
+        g_s.ntp = 0;
+        int rc = sys_set_time(g_ts_vals[0], g_ts_vals[1], g_ts_vals[2], g_ts_vals[3], g_ts_vals[4]);
+        g_busy = NULL;
+        if (rc == 0) {
+            status_refresh_heavy(now, 1);
+            if (g_sp > 1 && g_st[g_sp - 1].kind == PAGE_TIMESET) pop_page();
+            toast_set(now, "%s", L("时间已设置", "Time updated"));
+        } else {
+            toast_set(now, "%s", L("设置失败（需要权限）", "Failed to set time (permission?)"));
+        }
+        return 1;
+    }
+    if (action == CA_REBOOT) {
+        g_busy = L("正在重启…", "Rebooting…");
+        if (sys_present_cb) sys_present_cb();
+        int rc = sys_reboot();
+        g_busy = NULL;
+        if (rc != 0) toast_set(now, "%s", L("重启失败", "Reboot failed"));
+        else if (g_sim) toast_set(now, "%s", L("已模拟重启", "Reboot simulated"));
+    } else {
+        g_busy = L("正在关机…", "Shutting down…");
+        if (sys_present_cb) sys_present_cb();
+        int rc = sys_poweroff();
+        g_busy = NULL;
+        if (rc != 0) toast_set(now, "%s", L("关机失败", "Shutdown failed"));
+        else if (g_sim) toast_set(now, "%s", L("已模拟关机", "Shutdown simulated"));
+    }
+    return 1;
+}
+
+/* ======================== wifi connect flow ======================== */
+static void do_wifi_connect(const char *ssid, const char *pass, long long now)
+{
+    g_busy = L("正在连接…", "Connecting…");
+    if (sys_present_cb) sys_present_cb();
+    int rc = sys_wifi_connect(ssid, pass);
+    g_busy = NULL;
+    if (rc == 0) {
+        status_refresh_heavy(now, 1);
+        toast_set(now, L("已连接到 %s", "Connected to %s"), ssid);
+        wifi_reload();
+    } else {
+        status_refresh_heavy(now, 1);
+        toast_set(now, "%s", L("连接失败", "Connection failed"));
+    }
+}
+
+static void do_bt_connect(int idx, long long now)
+{
+    if (idx < 0 || idx >= g_bt_n) return;
+    g_busy = L("正在连接…", "Connecting…");
+    if (sys_present_cb) sys_present_cb();
+    int rc = sys_bt_connect(g_bt[idx].mac);
+    g_busy = NULL;
+    if (rc == 0) {
+        g_bt_connected_idx = idx;
+        toast_set(now, L("已连接 %s", "Connected to %s"), g_bt[idx].name);
+    } else {
+        toast_set(now, L("连接失败", "Failed to connect"));
+    }
+    BtInfo bi;
+    if (sys_bt_info(&bi) == 0) g_s.bt = bi;
+}
+
+/* ======================== actions ======================== */
+static void do_item_action(int id, const ItemDef *it, long long now)
+{
+    (void)it;
+    switch (id) {
+    case IT_WIFI_NETS: open_wifi(now); break;
+    case IT_WIFI_HIDDEN:
+        open_text(TXT_HIDDEN_SSID, L("连接隐藏网络", "Join Hidden Network"),
+                  L("网络名称 (SSID)", "Network name (SSID)"), "",
+                  L("输入隐藏网络的名称", "Enter the hidden network name"), now);
+        break;
+    case IT_ETH_INFO: open_info(INFO_ETH, now); break;
+    case IT_BT_PAIRED: open_bt_list(0, now); break;
+    case IT_BT_SCAN: open_bt_list(1, now); break;
+    case IT_DEVICE: open_info(INFO_DEVICE, now); break;
+    case IT_BAT_INFO: open_info(INFO_BATTERY, now); break;
+    case IT_TIME_INFO: open_info(INFO_TIME, now); break;
+    case IT_TIME_MANUAL:
+        g_s.ntp = sys_ntp_get();
+        if (g_s.ntp) {
+            toast_set(now, "%s", L("请先关闭网络时间", "Turn off Network Time first"));
+            break;
+        }
+        open_time_set(now);
+        break;
+    case IT_ADB_GUIDE: open_info(INFO_ADB, now); break;
+    case IT_USER_INFO: open_info(INFO_USER, now); break;
+    case IT_STORAGE: open_info(INFO_STORAGE, now); break;
+    case IT_ABOUT: open_info(INFO_ABOUT, now); break;
+    case IT_REBOOT: open_confirm(CA_REBOOT); break;
+    case IT_SHUTDOWN: open_confirm(CA_SHUTDOWN); break;
+    }
+}
+
+static void item_enter(Page *p, long long now)
+{
+    const ItemDef *it = &g_cat_items[p->cat].items[p->sel];
+    switch (it->type) {
+    case T_SLIDER: break;
+    case T_TOGGLE: item_toggle_set(it->id, !item_toggle_get(it->id), now); break;
+    case T_CHOICE: open_choice(p->cat, p->sel, now); break;
+    case T_TEXT:
+        if (it->id == IT_BT_ALIAS) {
+            open_text(TXT_BT_ALIAS, L("设备别名", "Device Alias"), L("蓝牙名称", "Bluetooth name"),
+                      g_s.bt.alias, L("其他设备搜索时显示的名称", "Name shown to other devices"), now);
+        }
+        break;
+    case T_ACTION: do_item_action(it->id, it, now); break;
+    }
+}
+
+static void item_adjust(Page *p, int dir, long long now)
+{
+    const ItemDef *it = &g_cat_items[p->cat].items[p->sel];
+    switch (it->type) {
+    case T_SLIDER:
+        if (it->id == IT_BRIGHT) {
+            int v = clampi(g_s.bright + dir * 5, 1, 100);
+            if (sys_brightness_set(v) == 0) { g_s.bright = v; }
+        } else if (it->id == IT_VOLUME) {
+            int v = clampi(g_s.vol + dir * 5, 0, 100);
+            if (sys_volume_set(v) == 0) {
+                g_s.vol = v;
+                if (v > 0) g_last_nonzero_vol = v;
+            }
+        } else if (it->id == IT_UISCALE) {
+            cfg_scale = clampi(cfg_scale + dir * 5, 100, 300);
+            cfg_save();
+            apply_ui_scale();
+        }
+        break;
+    case T_TOGGLE:
+        item_toggle_set(it->id, !item_toggle_get(it->id), now);
+        break;
+    case T_CHOICE: {
+        int cnt = item_choice_count(it->id);
+        int cur = item_choice_cur(it->id);
+        int nv = (cur + dir + cnt) % cnt;
+        item_choice_set(it->id, nv, now);
+        break;
+    }
+    default: break;
+    }
+}
+
+/* ======================== text input ======================== */
+static char char_for_key(int code, int shift, int caps)
+{
+    int upper = (shift ^ caps) != 0;
+    if (code >= 2 && code <= 11) {
+        static const char *digits = "1234567890";
+        static const char *shifted = "!@#$%^&*()";
+        char c = digits[code - 2];
+        return shift ? shifted[code - 2] : c;
+    }
+    if (code == 12) return shift ? '_' : '-';
+    if (code == 13) return shift ? '+' : '=';
+    if (code == 57) return ' ';
+    const char *letters = NULL;
+    if (code >= 16 && code <= 25) letters = "qwertyuiop";
+    else if (code >= 30 && code <= 38) letters = "asdfghjkl";
+    else if (code >= 44 && code <= 50) letters = "zxcvbnm";
+    if (letters) {
+        char c = letters[code - (code <= 25 ? 16 : (code <= 38 ? 30 : 44))];
+        return upper ? (char)toupper((unsigned char)c) : c;
+    }
+    switch (code) {
+    case 26: return '!'; case 27: return '@'; case 39: return '#';
+    case 40: return '$'; case 41: return '%'; case 43: return '^';
+    case 51: return '&'; case 52: return '*'; case 53: return '(';
+    case 94: return ')'; case 55: return '~'; case 69: return '`';
+    case 70: return '_'; case 71: return '-'; case 72: return '+';
+    case 73: return '='; case 74: return '['; case 75: return ']';
+    case 76: return '{'; case 77: return '}'; case 79: return ';';
+    case 80: return ':'; case 81: return '\''; case 82: return '"';
+    case 83: return '<'; case 85: return '>'; case 86: return '\\';
+    case 89: return '|'; case 90: return ','; case 91: return '.';
+    case 92: return '/'; case 93: return '?'; case 78: return '+';
+    default: return 0;
+    }
+}
+
+static void text_apply(long long now)
+{
+    g_text_buf[g_text_len] = 0;
+    if (g_text_kind == TXT_BT_ALIAS) {
+        if (g_text_len == 0) { toast_set(now, "%s", L("名称不能为空", "Name cannot be empty")); return; }
+        int rc = sys_bt_set_alias(g_text_buf);
+        BtInfo bi;
+        if (sys_bt_info(&bi) == 0) g_s.bt = bi;
+        if (rc == 0) { toast_set(now, "%s", L("别名已更新", "Alias updated")); pop_page(); }
+        else toast_set(now, "%s", L("设置别名失败", "Failed to set alias"));
+    } else if (g_text_kind == TXT_WIFI_PASS) {
+        char ssid[64];
+        snprintf(ssid, sizeof(ssid), "%s", g_pending_ssid);
+        do_wifi_connect(ssid, g_text_buf, now);
+        if (sys_wifi_connected(NULL, 0) || g_sim) {
+            /* success heuristic: connected check */
+        }
+        pop_page();
+    } else if (g_text_kind == TXT_HIDDEN_SSID) {
+        if (g_text_len == 0) { toast_set(now, "%s", L("名称不能为空", "Name cannot be empty")); return; }
+        snprintf(g_pending_ssid, sizeof(g_pending_ssid), "%s", g_text_buf);
+        g_text_kind = TXT_HIDDEN_PASS;
+        g_text_buf[0] = 0;
+        g_text_len = 0;
+        snprintf(g_text_label, sizeof(g_text_label), "%s", L("密码（开放网络留空）", "Password (leave empty if open)"));
+        snprintf(g_text_hint, sizeof(g_text_hint), "%s", L("输入 Wi-Fi 密码", "Enter Wi-Fi password"));
+        g_text_blink = 1; g_text_blink_t = now;
+    } else if (g_text_kind == TXT_HIDDEN_PASS) {
+        char ssid[64];
+        snprintf(ssid, sizeof(ssid), "%s", g_pending_ssid);
+        do_wifi_connect(ssid, g_text_buf, now);
+        pop_page();
+    }
+}
+
+/* ======================== key handling ======================== */
+static void quick_close_start(long long now)
+{
+    if (!g_quick_kind) return;
+    g_quick_closing = 1;
+    g_quick_close_t0 = now;
+    g_toast_until = 0;
+}
+
+static void quick_open_panel(int kind, long long now)
+{
+    if (kind == QS_SETTINGS) {
+        home_overlay_reset();
+        open_cats(now);
+        return;
+    }
+    g_drawer_open = 0;
+    if (!g_quick_kind) g_quick_anim = 0.0f;
+    g_quick_closing = 0;
+    g_quick_kind = kind;
+    g_quick_row = 0;
+    if (kind == QS_BRIGHT) {
+        int v = sys_brightness_get();
+        if (v >= 0) g_s.bright = clampi(v, 1, 100);
+    } else if (kind == QS_VOL) {
+        int v = sys_volume_get();
+        if (v >= 0) {
+            g_s.vol = clampi(v, 0, 100);
+            if (g_s.vol > 0) g_last_nonzero_vol = g_s.vol;
+        }
+    } else if (kind == QS_WIFI) {
+        status_refresh_light();
+        g_s.wifi_conn = sys_wifi_connected(g_s.ssid, sizeof(g_s.ssid));
+    } else if (kind == QS_BT) {
+        BtInfo bi;
+        if (sys_bt_info(&bi) == 0) g_s.bt = bi;
+    } else if (kind == QS_BATT) {
+        g_s.bat = sys_battery();
+    }
+    (void)now;
+}
+
+static void home_activate(int idx, long long now)
+{
+    if (idx < 0 || idx >= g_app_n) return;
+    home_overlay_reset();
+    int at = car_index_of(idx);
+    if (at < 0) at = 0;
+    g_home_target = at;
+    g_home_sel = at;
+    g_car_pos = (float)at;
+    g_car_start = (float)at;
+    g_car_anim = 0;
+    AppEntry *a = &g_apps[idx];
+    if (a->is_settings) {
+        open_cats(now);
+    } else {
+        g_busy = L("正在启动…", "Launching…");
+        if (sys_present_cb) sys_present_cb();
+        int rc = sys_launch(a->exec);
+        g_busy = NULL;
+        if (sys_drain_input_cb) sys_drain_input_cb();
+        if (rc != 0) toast_set(now, L("启动失败：%s", "Failed to launch: %s"), app_display_name(a));
+        apps_refresh_if_changed();
+        status_refresh_heavy(now, 1);
+    }
+}
+
+static void enter_lock(long long now)
+{
+    home_overlay_reset();
+    g_locked = 1;
+    g_lock_awake = 0;
+    g_last_activity = now;
+    sys_backlight_raw(0);
+    audio_play(SND_LOCK);
+}
+
+static void wake_lock(long long now)
+{
+    g_lock_awake = 1;
+    g_last_activity = now;
+    sys_brightness_set(g_s.bright > 0 ? g_s.bright : 80);
+}
+
+static void volume_change(int delta, long long now)
+{
+    int v = clampi(g_s.vol + delta, 0, 100);
+    if (sys_volume_set(v) == 0) {
+        g_s.vol = v;
+        if (v > 0) g_last_nonzero_vol = v;
+        if (!(top()->kind == PAGE_HOME && g_quick_kind))
+            toast_set(now, L("音量 %d%%", "Volume %d%%"), v);
+    }
+}
+
+static void brightness_change(int delta, long long now)
+{
+    int v = clampi(g_s.bright + delta, 5, 100);
+    if (sys_brightness_set(v) == 0) {
+        g_s.bright = v;
+        if (!(top()->kind == PAGE_HOME && g_quick_kind))
+            toast_set(now, L("亮度 %d%%", "Brightness %d%%"), v);
+    }
+}
+
+int app_text_mode(void)
+{
+    if (g_locked) return 0;
+    return top()->kind == PAGE_TEXT;
+}
+
+int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
+{
+    (void)ctrl; (void)alt;
+    long long now = sys_now_ms();
+    if (press == 0) {
+        if (code == g_held_key) { g_held_key = 0; g_held_count = 0; }
+        if ((code == 28 || code == 96) && g_pending_enter) {
+            int app = g_pending_enter_app;
+            int surf = g_pending_enter_surface;
+            int consumed = g_pending_enter_consumed;
+            g_pending_enter = 0; g_pending_enter_consumed = 0; g_pending_enter_app = -1;
+            if (!g_locked && !consumed && top()->kind == PAGE_HOME) {
+                if (surf == 1 && !g_drawer_open && !g_app_menu_open && !g_quick_kind && !g_bar_focus) {
+                    home_activate(app, now);
+                    return 1;
+                }
+                if (surf == 2 && g_drawer_open) {
+                    g_drawer_open = 0;
+                    home_activate(app, now);
+                    return 1;
+                }
+            }
+            return 1;
+        }
+        return 1;
+    }
+    if (g_locked) {
+        if (press != 1) return 1;
+        if (!g_lock_awake) {
+            wake_lock(now);
+            if (code == 28 || code == 96) { g_locked = 0; audio_play(SND_UNLOCK); }
+            else audio_play(SND_SELECT);
+            return 1;
+        }
+        if (code == 28 || code == 96 || code == 57) {
+            g_locked = 0;
+            g_last_activity = now;
+            audio_play(SND_UNLOCK);
+            return 1;
+        }
+        audio_play(SND_BLOCKED);
+        return 1;
+    }
+    g_last_activity = now;
+    if (press == 1) {
+        int repeatable = (code == 1 || code == 103 || code == 33 || code == 108 || code == 45 ||
+                          code == 105 || code == 44 || code == 106 || code == 46 ||
+                          code == 14 || code == 111);
+        if (repeatable) {
+            g_held_key = code; g_held_t0 = now; g_held_next = now + (code == 1 ? 500 : 380); g_held_count = 0;
+        }
+        if (!(code == 28 || code == 96)) {
+            g_pending_enter = 0;
+            g_pending_enter_consumed = 0;
+            g_pending_enter_app = -1;
+        }
+    }
+
+    /* global media / brightness keys */
+    if (code == 115) { if (press == 1) audio_play(SND_SELECT); volume_change(5, now); return 1; }
+    if (code == 114) { if (press == 1) audio_play(SND_SELECT); volume_change(-5, now); return 1; }
+    if (code == 113) {
+        if (press == 1) audio_play(SND_SELECT);
+        if (g_s.vol > 0) { g_last_nonzero_vol = g_s.vol; if (sys_volume_set(0) == 0) g_s.vol = 0; toast_set(now, "%s", L("已静音", "Muted")); }
+        else { int v = g_last_nonzero_vol > 0 ? g_last_nonzero_vol : 50; if (sys_volume_set(v) == 0) g_s.vol = v; toast_set(now, L("音量 %d%%", "Volume %d%%"), v); }
+        return 1;
+    }
+    if (code == 225) { if (press == 1) audio_play(SND_SELECT); brightness_change(10, now); return 1; }
+    if (code == 224) { if (press == 1) audio_play(SND_SELECT); brightness_change(-10, now); return 1; }
+
+    Page *p = top();
+
+    if (p->kind == PAGE_TEXT) {
+        if (press == 1 && (code == 103 || code == 33 || code == 108 || code == 45 ||
+                           code == 105 || code == 44 || code == 106 || code == 46 || code == 15))
+            audio_play(SND_SWITCH);
+        if (code == 1) { if (press == 1) audio_play(SND_BACK); pop_page(); return 1; }
+        if (code == 28 || code == 96) { if (press == 1) audio_play(SND_ENTER); text_apply(now); return 1; }
+        if (code == 14 || code == 111) {
+            if (press == 1 && g_text_len > 0) audio_play(SND_KEY_ENTER);
+            if (g_text_len > 0) g_text_buf[--g_text_len] = 0;
+            g_text_blink = 1; g_text_blink_t = now;
+            return 1;
+        }
+        char c = char_for_key(code, shift, caps);
+        if (c && g_text_len < (int)sizeof(g_text_buf) - 2) {
+            if (press == 1) audio_play(SND_KEY_ENTER);
+            g_text_buf[g_text_len++] = c;
+            g_text_buf[g_text_len] = 0;
+            g_text_blink = 1; g_text_blink_t = now;
+        }
+        return 1;
+    }
+
+    int up = (code == 103 || code == 33);
+    int down = (code == 108 || code == 45);
+    int left = (code == 105 || code == 44);
+    int right = (code == 106 || code == 46);
+    int enter = (code == 28 || code == 96);
+    int esc = (code == 1);
+    int back = (code == 14);
+    int tab = (code == 15);
+
+    /* Official launcher cues: switch.wav for movement, enter.wav for
+       opening/confirming, key_back.wav for back/cancel. */
+    if (press == 1) {
+        if (enter) audio_play(SND_ENTER);
+        else if (esc || back) audio_play(SND_BACK);
+        else if (up || down || left || right || tab) audio_play(SND_SWITCH);
+    }
+
+    switch (p->kind) {
+    case PAGE_HOME:
+        if (g_quick_closing) {
+            if (g_quick_anim <= 0.0f) { g_quick_kind = 0; g_quick_closing = 0; }
+            return 1;
+        }
+        if (g_app_menu_open) {
+            int m = app_menu_count();
+            if (up && g_app_menu_sel > 0) { g_app_menu_sel--; return 1; }
+            if (down && g_app_menu_sel < m - 1) { g_app_menu_sel++; return 1; }
+            if (enter) { app_menu_perform(g_app_menu_sel, now); return 1; }
+            if (esc || back || tab) { g_app_menu_open = 0; return 1; }
+            return 1;
+        }
+        if (g_drawer_open) {
+            int n = g_draw_n;
+            if (n > 0) {
+                g_drawer_sel = clampi(g_drawer_sel, 0, n - 1);
+                if (left && g_drawer_sel > 0) { g_drawer_sel--; return 1; }
+                if (right && g_drawer_sel < n - 1) { g_drawer_sel++; return 1; }
+                if (up) {
+                    if (g_drawer_sel >= 5) g_drawer_sel -= 5;
+                    else g_drawer_open = 0;
+                    return 1;
+                }
+                if (down && g_drawer_sel + 5 < n) { g_drawer_sel += 5; return 1; }
+                if (enter) {
+                    g_pending_enter = 1;
+                    g_pending_enter_surface = 2;
+                    g_pending_enter_app = g_draw_ids[g_drawer_sel];
+                    g_pending_enter_consumed = 0;
+                    g_pending_enter_t0 = now;
+                    return 1;
+                }
+            }
+            if (esc || back) { g_drawer_open = 0; return 1; }
+            if (tab) { g_drawer_open = 0; g_bar_focus = QS_SETTINGS; return 1; }
+            return 1;
+        }
+
+        if (g_quick_kind) {
+            int qk = g_quick_kind;
+            if (qk == QS_BRIGHT || qk == QS_VOL) {
+                if (left) {
+                    if (qk == QS_VOL) volume_change(-5, now);
+                    else brightness_change(-5, now);
+                    return 1;
+                }
+                if (right) {
+                    if (qk == QS_VOL) volume_change(5, now);
+                    else brightness_change(5, now);
+                    return 1;
+                }
+                if (up) { g_quick_kind = qs_cycle(qk, -1); g_quick_row = 0; return 1; }
+                if (down) { g_quick_kind = qs_cycle(qk, 1); g_quick_row = 0; return 1; }
+                if (enter || esc || back || tab) {
+                    quick_close_start(now);
+                    if (tab) g_bar_focus = 0;
+                    return 1;
+                }
+                return 1;
+            }
+            if (qk == QS_WIFI) {
+                if (up && g_quick_row > 0) { g_quick_row--; return 1; }
+                if (down && g_quick_row < 1) { g_quick_row++; return 1; }
+                if (g_quick_row == 0 && (left || right || enter)) {
+                    int on = !g_s.wifi_en;
+                    item_toggle_set(IT_WIFI_EN, on, now);
+                    if (!on) { g_s.wifi_conn = 0; g_s.ssid[0] = 0; }
+                    status_refresh_light();
+                    return 1;
+                }
+                if (enter && g_quick_row == 1) {
+                    g_quick_kind = 0; g_quick_closing = 0; g_quick_anim = 0; g_bar_focus = 0;
+                    open_wifi(now);
+                    return 1;
+                }
+                if (esc || back || tab) {
+                    quick_close_start(now);
+                    if (tab) g_bar_focus = 0;
+                    return 1;
+                }
+                return 1;
+            }
+            if (qk == QS_BT) {
+                if (up && g_quick_row > 0) { g_quick_row--; return 1; }
+                if (down && g_quick_row < 2) { g_quick_row++; return 1; }
+                if (g_quick_row == 0 && (left || right || enter)) {
+                    int on = !(g_s.bt.present && g_s.bt.powered);
+                    item_toggle_set(IT_BT_POWER, on, now);
+                    return 1;
+                }
+                if (enter && (g_quick_row == 1 || g_quick_row == 2)) {
+                    int scan = (g_quick_row == 2);
+                    g_quick_kind = 0; g_quick_closing = 0; g_quick_anim = 0; g_bar_focus = 0;
+                    open_bt_list(scan, now);
+                    return 1;
+                }
+                if (esc || back || tab) {
+                    quick_close_start(now);
+                    if (tab) g_bar_focus = 0;
+                    return 1;
+                }
+                return 1;
+            }
+            if (qk == QS_BATT) {
+                if (enter) {
+                    g_quick_kind = 0; g_quick_closing = 0; g_quick_anim = 0; g_bar_focus = 0;
+                    open_info(INFO_BATTERY, now);
+                    return 1;
+                }
+                if (esc || back || tab) {
+                    quick_close_start(now);
+                    if (tab) g_bar_focus = 0;
+                    return 1;
+                }
+                return 1;
+            }
+            if (qk == QS_POWER) {
+                if (up && g_quick_row > 0) { g_quick_row--; return 1; }
+                if (down && g_quick_row < 2) { g_quick_row++; return 1; }
+                if (enter) {
+                    int row = g_quick_row;
+                    g_quick_kind = 0; g_quick_closing = 0; g_quick_anim = 0; g_bar_focus = 0;
+                    if (row == 0) enter_lock(now);
+                    else if (row == 1) open_confirm(CA_REBOOT);
+                    else open_confirm(CA_SHUTDOWN);
+                    return 1;
+                }
+                if (esc || back || tab) {
+                    quick_close_start(now);
+                    if (tab) g_bar_focus = 0;
+                    return 1;
+                }
+                return 1;
+            }
+            if (qk == QS_CLOCK) {
+                if (enter) {
+                    g_quick_kind = 0; g_quick_closing = 0; g_quick_anim = 0; g_bar_focus = 0;
+                    open_info(INFO_TIME, now);
+                    return 1;
+                }
+                if (esc || back || tab) {
+                    quick_close_start(now);
+                    if (tab) g_bar_focus = 0;
+                    return 1;
+                }
+                return 1;
+            }
+            quick_close_start(now);
+            return 1;
+        }
+
+        if (g_bar_focus) {
+            if (left) { g_bar_focus = qs_cycle(g_bar_focus, -1); return 1; }
+            if (right) { g_bar_focus = qs_cycle(g_bar_focus, 1); return 1; }
+            if (enter) { quick_open_panel(g_bar_focus, now); return 1; }
+            if (esc || back || down || tab) { g_bar_focus = 0; return 1; }
+            return 1;
+        }
+
+        if (tab) { g_bar_focus = QS_SETTINGS; return 1; }
+        if (down && g_app_n > 0 && g_draw_n > 0) {
+            int cur = (g_home_sel >= 0 && g_home_sel < g_car_n) ? g_car_ids[g_home_sel] : 0;
+            int ds = 0;
+            for (int i = 0; i < g_draw_n; i++) if (g_draw_ids[i] == cur) { ds = i; break; }
+            g_drawer_open = 1;
+            g_drawer_sel = ds;
+            return 1;
+        }
+        if (left) { car_move(-1, now); return 1; }
+        if (right) { car_move(1, now); return 1; }
+        if (enter && g_car_n > 0) {
+            int selpos = clampi(g_home_sel, 0, g_car_n - 1);
+            g_pending_enter = 1;
+            g_pending_enter_surface = 1;
+            g_pending_enter_app = g_car_ids[selpos];
+            g_pending_enter_consumed = 0;
+            g_pending_enter_t0 = now;
+            return 1;
+        }
+        return 0;
+
+    case PAGE_CATS:
+        if (up && p->sel > 0) { p->sel--; if (p->sel < p->top) p->top = p->sel; return 1; }
+        if (down && p->sel < CAT_COUNT - 1) { p->sel++; if (p->sel >= p->top + UI_ROWS) p->top = p->sel - UI_ROWS + 1; return 1; }
+        if (enter) { open_items(p->sel, now); return 1; }
+        if (esc || back) { pop_page(); return 1; }
+        return 0;
+
+    case PAGE_ITEMS: {
+        int cnt = g_cat_items[p->cat].n;
+        if (up && p->sel > 0) { p->sel--; if (p->sel < p->top) p->top = p->sel; return 1; }
+        if (down && p->sel < cnt - 1) { p->sel++; if (p->sel >= p->top + UI_ROWS) p->top = p->sel - UI_ROWS + 1; return 1; }
+        if (left) { if (p->sel < cnt) item_adjust(p, -1, now); return 1; }
+        if (right) { if (p->sel < cnt) item_adjust(p, +1, now); return 1; }
+        if (enter) { if (p->sel < cnt) item_enter(p, now); return 1; }
+        if (esc || back) {
+            status_refresh_heavy(now, 0);
+            pop_page();
+            return 1;
+        }
+        return 0;
+    }
+
+    case PAGE_CHOICE: {
+        const ItemDef *it = &g_cat_items[p->cat].items[p->item_idx];
+        int cnt = item_choice_count(it->id);
+        if (up && p->sel > 0) { p->sel--; if (p->sel < p->top) p->top = p->sel; return 1; }
+        if (down && p->sel < cnt - 1) { p->sel++; if (p->sel >= p->top + UI_ROWS) p->top = p->sel - UI_ROWS + 1; return 1; }
+        if (enter) {
+            item_choice_set(it->id, p->sel, now);
+            pop_page();
+            return 1;
+        }
+        if (esc || back) { pop_page(); return 1; }
+        return 0;
+    }
+
+    case PAGE_INFO:
+        if (up && p->top > 0) { p->top--; return 1; }
+        if (down) { int mt = g_info_n > UI_INFO_ROWS ? g_info_n - UI_INFO_ROWS : 0; if (p->top < mt) { p->top++; return 1; } }
+        if (esc || back) { pop_page(); return 1; }
+        return 0;
+
+    case PAGE_WIFI:
+        if (!g_s.wifi_en) {
+            if (esc || back) { pop_page(); return 1; }
+            return 0;
+        }
+        if (up && g_wifi_sel > 0) {
+            g_wifi_sel--; if (g_wifi_sel < g_wifi_top) g_wifi_top = g_wifi_sel; return 1;
+        }
+        if (down && g_wifi_sel < g_wifi_n - 1) {
+            g_wifi_sel++; if (g_wifi_sel >= g_wifi_top + UI_ROWS) g_wifi_top = g_wifi_sel - UI_ROWS + 1; return 1;
+        }
+        if (enter && g_wifi_sel >= 0 && g_wifi_sel < g_wifi_n) {
+            WifiNet *w = &g_wifi[g_wifi_sel];
+            if (w->in_use) { toast_set(now, L("已连接到 %s", "Connected to %s"), w->ssid); return 1; }
+            snprintf(g_pending_ssid, sizeof(g_pending_ssid), "%s", w->ssid);
+            if (w->secure) {
+                open_text(TXT_WIFI_PASS, L("输入密码", "Enter Password"), w->ssid, "",
+                          L("输入 Wi-Fi 密码后按 Enter 连接", "Enter password and press Enter"), now);
+            } else {
+                char s2[64];
+                snprintf(s2, sizeof(s2), "%s", w->ssid);
+                do_wifi_connect(s2, "", now);
+            }
+            return 1;
+        }
+        if (esc || back) { g_wifi_pending = 0; pop_page(); return 1; }
+        return 0;
+
+    case PAGE_BT:
+        if (up && g_bt_sel > 0) {
+            g_bt_sel--; if (g_bt_sel < g_bt_top) g_bt_top = g_bt_sel; return 1;
+        }
+        if (down && g_bt_sel < g_bt_n - 1) {
+            g_bt_sel++; if (g_bt_sel >= g_bt_top + UI_ROWS) g_bt_top = g_bt_sel - UI_ROWS + 1; return 1;
+        }
+        if (enter) { do_bt_connect(g_bt_sel, now); return 1; }
+        if (esc || back) { pop_page(); return 1; }
+        return 0;
+
+    case PAGE_TIMESET:
+        if (up && g_ts_field > 0) { g_ts_field--; return 1; }
+        if (down && g_ts_field < 4) { g_ts_field++; return 1; }
+        if (left || right) {
+            int dir = right ? 1 : -1;
+            int v = g_ts_vals[g_ts_field];
+            int lo = 1, hi = 31;
+            switch (g_ts_field) {
+            case 0: lo = 2000; hi = 2099; break;
+            case 1: lo = 1; hi = 12; break;
+            case 2: lo = 1; hi = days_in_month(g_ts_vals[0], g_ts_vals[1]); break;
+            case 3: lo = 0; hi = 23; break;
+            case 4: lo = 0; hi = 59; break;
+            }
+            v += dir;
+            if (v < lo) v = hi;
+            if (v > hi) v = lo;
+            g_ts_vals[g_ts_field] = v;
+            int md = days_in_month(g_ts_vals[0], g_ts_vals[1]);
+            if (g_ts_vals[2] > md) g_ts_vals[2] = md;
+            return 1;
+        }
+        if (enter) {
+            /* Official flow: ask "Write RTC?" before applying. */
+            open_confirm(CA_TIME);
+            return 1;
+        }
+        if (esc || back) { pop_page(); return 1; }
+        return 0;
+
+    case PAGE_CONFIRM:
+        if (left || right) { p->sel = !p->sel; return 1; }
+        if (enter) {
+            if (p->sel == 1) {
+                int act = p->confirm_action;
+                pop_page();
+                confirm_execute(act, now);
+            } else pop_page();
+            return 1;
+        }
+        if (esc || back) { pop_page(); return 1; }
+        return 0;
+    }
+    return 0;
+}
+
+/* ======================== timers ======================== */
+int app_tick(long long now)
+{
+    int dirty = 0;
+    if (g_car_anim) {
+        car_eval(now);
+        dirty = 1;
+    }
+    /* panel animations */
+    if (g_last_ts == 0) g_last_ts = now;
+    float adt = (float)(now - g_last_ts) / 1000.0f;
+    g_last_ts = now;
+    if (adt < 0.0f) adt = 0.0f;
+    if (adt > 0.05f) adt = 0.05f;
+    float dtarget = g_drawer_open ? 1.0f : 0.0f;
+    if (fabsf(g_drawer_anim - dtarget) > 0.001f) {
+        float step = adt / 0.16f;
+        if (g_drawer_anim < dtarget) { g_drawer_anim += step; if (g_drawer_anim > dtarget) g_drawer_anim = dtarget; }
+        else { g_drawer_anim -= step; if (g_drawer_anim < dtarget) g_drawer_anim = dtarget; }
+        dirty = 1;
+    }
+    float qtarget = (g_quick_kind && !g_quick_closing) ? 1.0f : 0.0f;
+    if (fabsf(g_quick_anim - qtarget) > 0.001f) {
+        float step = adt / 0.13f;
+        if (g_quick_anim < qtarget) { g_quick_anim += step; if (g_quick_anim > qtarget) g_quick_anim = qtarget; }
+        else { g_quick_anim -= step; if (g_quick_anim < qtarget) g_quick_anim = qtarget; }
+        dirty = 1;
+    }
+    if (g_quick_closing && g_quick_anim <= 0.001f) {
+        g_quick_kind = 0;
+        g_quick_closing = 0;
+        g_quick_row = 0;
+        dirty = 1;
+    }
+    if (g_locked) {
+        struct tm tm;
+        sys_localtime(&tm);
+        char clk[16];
+        snprintf(clk, sizeof(clk), "%02d:%02d", tm.tm_hour, tm.tm_min);
+        if (strcmp(clk, g_last_clk_str) != 0) {
+            snprintf(g_last_clk_str, sizeof(g_last_clk_str), "%s", clk);
+            dirty = 1;
+        }
+        return dirty;
+    }
+    /* clock minute */
+    {
+        struct tm tm;
+        sys_localtime(&tm);
+        char clk[16];
+        snprintf(clk, sizeof(clk), "%02d:%02d", tm.tm_hour, tm.tm_min);
+        if (strcmp(clk, g_last_clk_str) != 0) {
+            snprintf(g_last_clk_str, sizeof(g_last_clk_str), "%s", clk);
+            dirty = 1;
+        }
+    }
+    /* toast */
+    if (g_toast_until && now >= g_toast_until) { g_toast_until = 0; dirty = 1; }
+    /* text cursor blink */
+    if (top()->kind == PAGE_TEXT) {
+        if (now - g_text_blink_t >= 500) {
+            g_text_blink_t = now;
+            g_text_blink = !g_text_blink;
+            dirty = 1;
+        }
+    }
+    /* wifi scan pending */
+    if (g_wifi_pending && now >= g_wifi_t) {
+        g_wifi_pending = 0;
+        if (top()->kind == PAGE_WIFI) { wifi_reload(); dirty = 1; }
+    }
+    /* periodic light status refresh */
+    if (now - g_light_ts >= 5000) {
+        g_light_ts = now;
+        status_refresh_light();
+        dirty = 1;
+    }
+    /* pick up apps installed by the Store while the launcher stays in the background */
+    static long long app_scan_ts = 0;
+    if (now - app_scan_ts >= 800) {
+        app_scan_ts = now;
+        if (top()->kind == PAGE_HOME && !g_app_menu_open && apps_refresh_if_changed()) dirty = 1;
+    }
+    /* long press Enter opens the app manager */
+    if (g_pending_enter && !g_pending_enter_consumed && now - g_pending_enter_t0 >= 600) {
+        int surf = g_pending_enter_surface;
+        int ok = (top()->kind == PAGE_HOME) && (surf == 1 || (surf == 2 && g_drawer_open));
+        if (ok) {
+            g_app_menu_app = g_pending_enter_app;
+            g_pending_enter = 0;
+            g_pending_enter_consumed = 0;
+            g_pending_enter_app = -1;
+            g_app_menu_sel = 0;
+            g_app_menu_open = 1;
+            g_drawer_open = 0;
+            g_bar_focus = 0;
+            g_quick_kind = 0;
+            g_quick_closing = 0;
+            g_quick_anim = 0.0f;
+            dirty = 1;
+        }
+    }
+    /* key auto-repeat with acceleration */
+    if (g_held_key && now >= g_held_next) {
+        int c = g_held_key;
+        if (g_held_count < 120) {
+            app_key(c, 2, 0, 0, 0, 0);
+            g_held_count++;
+            long long iv = 170 - (long long)g_held_count * 12;
+            if (iv < 55) iv = 55;
+            g_held_next = now + iv;
+            dirty = 1;
+        } else {
+            g_held_key = 0;
+        }
+    }
+    /* idle lock */
+    int secs = cfg_dark_seconds();
+    if (secs > 0 && !g_locked && now - g_last_activity >= (long long)secs * 1000) {
+        enter_lock(now);
+        dirty = 1;
+    }
+    return dirty;
+}
+
+int app_poll_ms(long long now)
+{
+    if (g_car_anim) return 16;
+    long long next = 1000;
+    float dtarget = g_drawer_open ? 1.0f : 0.0f;
+    float qtarget = (g_quick_kind && !g_quick_closing) ? 1.0f : 0.0f;
+    if (fabsf(g_drawer_anim - dtarget) > 0.001f || fabsf(g_quick_anim - qtarget) > 0.001f ||
+        (g_quick_closing && g_quick_kind)) return 16;
+    if (g_pending_enter && !g_pending_enter_consumed) {
+        long long rem = g_pending_enter_t0 + 600 - now;
+        if (rem < 1) rem = 1;
+        if (rem < next) next = rem;
+    }
+    if (g_held_key) {
+        long long rem = g_held_next - now;
+        if (rem < 1) rem = 1;
+        if (rem < next) next = rem;
+    }
+    if (g_locked) return 500;
+    if (top()->kind == PAGE_TEXT) {
+        long long rem = 500 - (now % 500);
+        if (rem < 20) rem = 20;
+        if (rem < next) next = rem;
+    }
+    if (g_toast_until) {
+        long long rem = g_toast_until - now;
+        if (rem < 16) rem = 16;
+        if (rem < next) next = rem;
+    }
+    if (g_wifi_pending) {
+        long long rem = g_wifi_t - now;
+        if (rem < 16) rem = 16;
+        if (rem < next) next = rem;
+    }
+    if (now - g_light_ts >= 5000) next = 16;
+    int secs = cfg_dark_seconds();
+    if (secs > 0 && !g_locked) {
+        long long deadline = g_last_activity + (long long)secs * 1000;
+        long long rem = deadline - now;
+        if (rem < 16) rem = 16;
+        if (rem < next) next = rem;
+    }
+    if (next < 16) next = 16;
+    return (int)next;
+}
+
+/* ======================== rendering ======================== */
+static void draw_toast(long long now)
+{
+    if (!g_toast_until || now >= g_toast_until || !g_toast[0]) return;
+    float px = 11.5f;
+    int tw = gfx_text_w(g_toast, px);
+    int w = tw + 24;
+    if (w > 312) w = 312;
+    int x = (FB_W - w) / 2;
+    int y = 120;
+    gfx_rrect((float)x, (float)y, (float)w, 20, 10, RGB565(18, 29, 48), 248);
+    gfx_rrect_stroke((float)x + 0.5f, (float)y + 0.5f, (float)w - 1, 19, 9.5f, 1.0f, C_HL_EDGE, 220);
+    draw_text_fit_cy(FB_W / 2, y + 10.0f, g_toast, px, (float)(w - 14), C_TEXT, 255, 1);
+}
+
+static void draw_busy(long long now)
+{
+    (void)now;
+    if (!g_busy) return;
+    gfx_blend_rect_rgb(0, 0, FB_W, FB_H, RGB565(3, 6, 12), 150);
+    float px = 12.5f;
+    int tw = gfx_text_w(g_busy, px);
+    int w = tw + 44;
+    if (w > 304) w = 304;
+    int x = (FB_W - w) / 2, y = 66;
+    gfx_rrect((float)x, (float)y, (float)w, 36, 11, C_CARD, 255);
+    gfx_rrect_stroke((float)x + 0.5f, (float)y + 0.5f, (float)w - 1, 35, 10.5f, 1.2f, C_HL_EDGE, 230);
+    /* spinner-ish dots */
+    for (int i = 0; i < 3; i++) {
+        int ph = (int)((now / 150 + i) % 3);
+        gfx_circle((float)(x + 14 + i * 6), y + 18.0f, 1.9f, C_ACCENT, (uint8_t)(ph == 0 ? 255 : 110));
+    }
+    draw_text_fit_cy(x + (w + 22) / 2, y + 18.0f, g_busy, px, (float)(w - 38), C_TEXT, 255, 1);
+}
+
+/* ---- pixel-art Cardputer Zero + key/value helper ---- */
+static void draw_pixel_cardputer(int x0, int y0, int u)
+{
+    int W = 52 * u, H = 22 * u;
+    gfx_rrect((float)(x0 + 2 * u), (float)(y0 + H - u), (float)(W - 4 * u), (float)(2 * u), 1.0f * u,
+              RGB565(3, 6, 12), 190);
+    gfx_rrect((float)x0, (float)y0, (float)W, (float)H, 4.0f * u, RGB565(36, 44, 61), 255);
+    gfx_rrect_stroke((float)x0 + 0.5f, (float)y0 + 0.5f, (float)W - 1, (float)H - 1, 4.0f * u,
+                     1.4f, RGB565(134, 153, 181), 255);
+    gfx_rrect((float)(x0 + 3 * u), (float)(y0 + 1 * u), (float)(W - 6 * u), 1.0f * u, 0.5f * u,
+              RGB565(78, 96, 122), 150);
+    /* screen bezel */
+    int bx = x0 + 5 * u, by = y0 + 2 * u, bw = 42 * u, bh = 11 * u;
+    gfx_rrect((float)bx, (float)by, (float)bw, (float)bh, 2.2f * u, RGB565(7, 11, 19), 255);
+    gfx_rrect_stroke((float)bx + 0.5f, (float)by + 0.5f, (float)bw - 1, (float)bh - 1, 2.2f * u,
+                     1.0f, RGB565(66, 84, 112), 220);
+    int sx = bx + u, sy = by + u, sw = bw - 2 * u, sh = bh - 2 * u;
+    gfx_fill_rect((float)sx, (float)sy, (float)sw, (float)sh, RGB565(11, 24, 45));
+    gfx_fill_rect((float)sx, (float)sy, (float)sw, 3.0f * u, RGB565(16, 34, 62));
+    gfx_fill_rect((float)sx, (float)(sy + sh - 2 * u), (float)sw, 2.0f * u, RGB565(14, 29, 53));
+    /* mini top bar: ZERO, clock, wifi/battery */
+    gfx_fill_rect((float)(sx + 2 * u), (float)(sy + u), 4.0f * u, 1.0f * u, C_YELLOW);
+    gfx_fill_rect((float)(sx + sw / 2 - 2 * u), (float)(sy + u), 4.0f * u, 1.0f * u, C_TEXT);
+    gfx_fill_rect((float)(sx + sw - 4 * u), (float)(sy + u), 2.0f * u, 1.0f * u, C_GREEN);
+    /* three mini app tiles, middle selected */
+    int tile = 5 * u, ty = sy + 4 * u;
+    int xs[3] = { sx + sw / 2 - tile - 2 * u, sx + sw / 2 - tile / 2, sx + sw / 2 + 2 * u };
+    uint16_t cols[3] = { RGB565(108, 158, 255), RGB565(138, 120, 235), RGB565(255, 148, 72) };
+    for (int i = 0; i < 3; i++) {
+        gfx_rrect((float)xs[i], (float)ty, (float)tile, (float)tile, 1.0f * u,
+                  i == 1 ? RGB565(25, 43, 74) : RGB565(20, 36, 64), 255);
+        if (i == 1) gfx_rrect_stroke((float)xs[i] + 0.5f, (float)ty + 0.5f, (float)tile - 1, (float)tile - 1,
+                                     1.0f * u, 1.0f, C_ACCENT, 235);
+        gfx_circle((float)(xs[i] + tile / 2), (float)(ty + tile / 2), (float)(tile * 0.30f), cols[i], 255);
+        if (i == 1) gfx_circle((float)(xs[i] + tile / 2), (float)(ty + tile / 2), (float)(tile * 0.12f),
+                               RGB565(25, 43, 74), 255);
+    }
+    for (int i = 0; i < 4; i++)
+        gfx_fill_rect((float)(sx + sw / 2 - 3 * u + i * 2 * u), (float)(sy + sh - 2 * u), 1.0f * u, 1.0f * u,
+                      i == 1 ? C_YELLOW : RGB565(60, 78, 104));
+    /* glass reflection */
+    gfx_line((float)(sx + 4 * u), (float)(sy + 2 * u), (float)(sx + 11 * u), (float)(sy + sh - 3 * u),
+             1.0f, RGB565(175, 210, 255), 26);
+    /* keyboard: 3 rows x 11 keys */
+    int kw = 3 * u, kh = 2 * u, gap = u / 2;
+    int kx0 = x0 + 7 * u, ky0 = y0 + 14 * u;
+    for (int r = 0; r < 3; r++) {
+        for (int c = 0; c < 11; c++) {
+            int kx = kx0 + c * (kw + gap), ky = ky0 + r * (kh + gap);
+            uint16_t kc = RGB565(148, 163, 188);
+            if (r == 2 && c == 10) kc = RGB565(255, 150, 70);
+            else if (r == 2 && c == 0) kc = RGB565(108, 158, 255);
+            else if ((r + c) % 5 == 0) kc = RGB565(126, 143, 170);
+            gfx_fill_rect((float)kx, (float)ky, (float)kw, (float)kh, kc);
+            gfx_fill_rect((float)kx, (float)(ky + kh - 1), (float)kw, 1.0f, RGB565(88, 104, 131));
+            gfx_fill_rect((float)(kx + 1), (float)ky, (float)(kw - 2), 1.0f, RGB565(198, 211, 230));
+        }
+    }
+    gfx_circle((float)(x0 + W - 5 * u), (float)(y0 + 5 * u), (float)(0.9f * u),
+               g_s.wifi_en ? C_GREEN : RGB565(64, 84, 70), 255);
+}
+
+static void draw_kv_cy(float x, float cy, const char *label, const char *value,
+                       float lpx, float vpx, float maxw)
+{
+    int lw = gfx_text_w(label, lpx);
+    draw_text_cy((int)x, cy, label, lpx, C_DIM, 255, 0);
+    float vx = x + (float)lw + 5.0f;
+    if (vx > x + maxw - 14.0f) vx = x + maxw - 14.0f;
+    draw_text_fit_cy((int)vx, cy, value, vpx, (x + maxw) - vx, C_TEXT, 255, 0);
+}
+
+/* ---- cats ---- */
+static const char *dark_opt_for_summary(void)
+{
+    return dark_opt_short(cfg_dark_time);
+}
+
+static void build_cat_summary(int cat, char *out, size_t n)
+{
+    out[0] = 0;
+    switch (cat) {
+    case 0:
+        snprintf(out, n, L("亮度 %d%% · 自动熄屏 %s", "Brightness %d%% · Auto off %s"),
+                 g_s.bright, dark_opt_for_summary());
+        break;
+    case 1:
+        snprintf(out, n, L("音量 %d%%", "Volume %d%%"), g_s.vol);
+        break;
+    case 2:
+        if (!g_s.wifi_en) snprintf(out, n, "%s", L("已关闭", "Off"));
+        else if (g_s.wifi_conn) snprintf(out, n, L("已连接 %s", "Connected to %s"), g_s.ssid);
+        else snprintf(out, n, "%s", L("未连接", "Not connected"));
+        break;
+    case 3:
+        snprintf(out, n, "%s", cfg_eth_on ? L("已启用", "Enabled") : L("已禁用", "Disabled"));
+        break;
+    case 4:
+        if (!g_s.bt.present) snprintf(out, n, "%s", L("未检测到适配器", "No adapter found"));
+        else if (g_s.bt.powered) snprintf(out, n, L("已开启 · %s", "On · %s"), g_s.bt.alias);
+        else snprintf(out, n, "%s", L("已关闭", "Off"));
+        break;
+    case 5:
+        snprintf(out, n, "%s", cfg_external_kb ? L("外接键盘：开", "External keyboard: On") : L("外接键盘：关", "External keyboard: Off"));
+        break;
+    case 6:
+        snprintf(out, n, "Ext 5V %s · Grove 5V %s", g_s.ext5v ? L("开", "On") : L("关", "Off"), g_s.grove5v ? L("开", "On") : L("关", "Off"));
+        break;
+    case 7: {
+        const char *st = g_s.bat.charging ? L("充电中", "Charging") : (g_s.bat.full ? L("已充满", "Full") : L("放电中", "On battery"));
+        snprintf(out, n, L("%d%% · %s · %.2f V\n温度 %.1f °C", "%d%% · %s · %.2f V\nTemp %.1f °C"),
+                 g_s.bat.pct, st, g_s.bat.voltage_mv / 1000.0, g_s.bat.temp_c10 / 10.0);
+        break;
+    }
+    case 8: {
+        struct tm tm;
+        sys_localtime(&tm);
+        static const char *wd_zh[] = { "日", "一", "二", "三", "四", "五", "六" };
+        static const char *wd_en[] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
+        if (cfg_lang) {
+            static const char *mon[] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+            snprintf(out, n, "%02d:%02d · %s\n%s, %s %d\nNTP: %s",
+                     tm.tm_hour, tm.tm_min, g_s.tz[0] ? g_s.tz : "UTC",
+                     wd_en[tm.tm_wday], mon[tm.tm_mon % 12], tm.tm_mday, g_s.ntp ? "On" : "Off");
+        } else {
+            snprintf(out, n, "%02d:%02d · %s\n%d年%d月%d日 星期%s\n网络时间：%s",
+                     tm.tm_hour, tm.tm_min, g_s.tz[0] ? g_s.tz : "UTC",
+                     tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, wd_zh[tm.tm_wday], g_s.ntp ? "开" : "关");
+        }
+        break;
+    }
+    case 9:
+        if (cfg_lang) snprintf(out, n, "Language: English\nCardputer Zero Launcher 1.0");
+        else snprintf(out, n, "语言：简体中文\nCardputer Zero 启动器 1.0");
+        break;
+    }
+}
+
+static void render_cats(long long now)
+{
+    draw_bg();
+    draw_topbar(L("设置", "Settings"), now);
+    Page *p = top();
+    const int rows = UI_ROWS;
+    if (p->sel < p->top) p->top = p->sel;
+    if (p->sel >= p->top + rows) p->top = p->sel - rows + 1;
+    if (p->top > CAT_COUNT - rows) p->top = CAT_COUNT - rows;
+    if (p->top < 0) p->top = 0;
+    /* left list */
+    gfx_rrect(UI_CARD_X, UI_CARD_Y, 132.0f, UI_CARD_H, 9, C_CARD, 255);
+    gfx_rrect_stroke(UI_CARD_X + 0.5f, UI_CARD_Y + 0.5f, 131.0f, UI_CARD_H - 1, 8.5f, 1.0f, C_CARD_EDGE, 255);
+    for (int r = 0; r < rows; r++) {
+        int idx = p->top + r;
+        if (idx >= CAT_COUNT) break;
+        float ry = UI_LIST_Y + r * UI_ROW_H;
+        float cy = ry + 10.2f;
+        int sel = (idx == p->sel);
+        if (sel) {
+            gfx_rrect(7.0f, ry, 126.0f, 20.2f, 6.8f, C_HL, 255);
+            gfx_rrect_stroke(7.5f, ry + 0.5f, 125.0f, 19.2f, 6.3f, 1.0f, C_HL_EDGE, 200);
+            gfx_rrect(10.3f, cy - 6.2f, 2.6f, 12.4f, 1.3f, C_ACCENT, 255);
+        }
+        uint16_t ic = sel ? C_TEXT : C_DIM;
+        gfx_icon(g_cats[idx].icon, 25.5f, cy, 8.4f, ic, sel ? 255 : 215);
+        draw_text_cy(35, cy, cfg_lang ? g_cats[idx].en : g_cats[idx].zh, 12.2f, sel ? C_TEXT : C_DIM, 255, 0);
+        gfx_icon(IC_ARROW_RIGHT, 127.0f, cy, 5.0f, sel ? C_TEXT : C_DIMMER, sel ? 255 : 200);
+    }
+    if (CAT_COUNT > rows) {
+        float th = 109.0f * rows / CAT_COUNT;
+        float ty = 30.0f + (109.0f - th) * p->top / (CAT_COUNT - rows);
+        gfx_rrect(133.6f, 30.0f, 2.2f, 109.0f, 1.1f, C_FAINT, 255);
+        gfx_rrect(133.6f, ty, 2.2f, th, 1.1f, C_DIM, 220);
+    }
+    /* right card: pixel machine + machine summary (rg34xxsp style) */
+    gfx_rrect(140, UI_CARD_Y, 176.0f, UI_CARD_H, 9, C_CARD, 255);
+    gfx_rrect_stroke(140.5f, UI_CARD_Y + 0.5f, 175.0f, UI_CARD_H - 1, 8.5f, 1.0f, C_CARD_EDGE, 255);
+    draw_pixel_cardputer(176, 31, 2);
+    char mem[80], ip[64];
+    if (cfg_lang) snprintf(mem, sizeof(mem), "%d MB · %d MB free", g_dev.mem_total_mb, g_dev.mem_avail_mb);
+    else snprintf(mem, sizeof(mem), "%d MB · 可用 %d MB", g_dev.mem_total_mb, g_dev.mem_avail_mb);
+    snprintf(ip, sizeof(ip), "%s", sys_ip_address());
+    float ly = 85.5f;
+    draw_kv_cy(146.0f, ly,        L("型号", "Model"),  g_dev.model, 9.4f, 9.6f, 164.0f);
+    draw_kv_cy(146.0f, ly + 11.3f, "SoC",               g_dev.soc,   9.4f, 9.6f, 164.0f);
+    draw_kv_cy(146.0f, ly + 22.6f, L("内存", "Memory"), mem,         9.4f, 9.6f, 164.0f);
+    draw_kv_cy(146.0f, ly + 33.9f, L("系统", "System"), g_dev.os,   9.4f, 9.6f, 164.0f);
+    draw_kv_cy(146.0f, ly + 45.2f, "IP",                ip,          9.4f, 9.6f, 164.0f);
+    Hint lh[] = { { IC_ARROW_UP, "", "" }, { IC_ARROW_DOWN, "", L("选择", "Select") } };
+    Hint rh[] = { { 0, "Enter", L("进入", "Open") }, { 0, "Esc", L("返回", "Back") } };
+    draw_bottom(lh, 2, rh, 2);
+}
+
+static void render_device_page(long long now)
+{
+    draw_bg();
+    draw_topbar(L("设备信息", "Device Info"), now);
+    /* left: pixel art card */
+    gfx_rrect(4, UI_CARD_Y, 112.0f, UI_CARD_H, 9, C_CARD, 255);
+    gfx_rrect_stroke(4.5f, UI_CARD_Y + 0.5f, 111.0f, UI_CARD_H - 1, 8.5f, 1.0f, C_CARD_EDGE, 255);
+    draw_pixel_cardputer(8, 33, 2);
+    draw_text_fit_cy(60, 89.5f, "Cardputer Zero", 12.5f, 104.0f, C_TEXT, 255, 1);
+    draw_text_fit_cy(60, 103.0f, g_dev.launcher, 10.0f, 104.0f, C_ACCENT, 255, 1);
+    draw_text_fit_cy(60, 116.0f, g_dev.os, 9.4f, 104.0f, C_DIM, 255, 1);
+    gfx_circle(48.0f, 130.0f, 2.0f, C_ACCENT, 255);
+    gfx_circle(60.0f, 130.0f, 2.0f, C_GREEN, 255);
+    gfx_circle(72.0f, 130.0f, 2.0f, C_YELLOW, 255);
+    /* right: machine details */
+    gfx_rrect(120, UI_CARD_Y, 196.0f, UI_CARD_H, 9, C_CARD, 255);
+    gfx_rrect_stroke(120.5f, UI_CARD_Y + 0.5f, 195.0f, UI_CARD_H - 1, 8.5f, 1.0f, C_CARD_EDGE, 255);
+    char used[32] = "-", total[32] = "-", avail[32] = "-", fs[32] = "";
+    sys_storage_info(used, sizeof(used), total, sizeof(total), avail, sizeof(avail), fs, sizeof(fs));
+    char mem[96], store[128], bat[128];
+    if (cfg_lang) {
+        if (g_dev.mem_total_mb > 0) snprintf(mem, sizeof(mem), "%d MB · %d MB free", g_dev.mem_total_mb, g_dev.mem_avail_mb);
+        else snprintf(mem, sizeof(mem), "-");
+        snprintf(store, sizeof(store), "%s / %s · %s free", used, total, avail);
+        const char *st = g_s.bat.charging ? "Charging" : (g_s.bat.full ? "Full" : "On battery");
+        snprintf(bat, sizeof(bat), "%d%% · %.2f V · %s", g_s.bat.pct, g_s.bat.voltage_mv / 1000.0, st);
+    } else {
+        if (g_dev.mem_total_mb > 0) snprintf(mem, sizeof(mem), "%d MB · 可用 %d MB", g_dev.mem_total_mb, g_dev.mem_avail_mb);
+        else snprintf(mem, sizeof(mem), "-");
+        snprintf(store, sizeof(store), "%s / %s · 可用 %s", used, total, avail);
+        const char *st = g_s.bat.charging ? "充电中" : (g_s.bat.full ? "已充满" : "放电中");
+        snprintf(bat, sizeof(bat), "%d%% · %.2f V · %s", g_s.bat.pct, g_s.bat.voltage_mv / 1000.0, st);
+    }
+    const char *labels[9] = {
+        L("型号", "Model"), "SoC", L("内存", "Memory"), L("存储", "Storage"),
+        L("系统", "System"), L("内核", "Kernel"), "IP", L("启动器", "Launcher"), L("电池", "Battery")
+    };
+    const char *vals[9] = { g_dev.model, g_dev.soc, mem, store, g_dev.os, g_dev.kernel, sys_ip_address(), g_dev.launcher, bat };
+    for (int i = 0; i < 9; i++) {
+        draw_kv_cy(128.0f, 36.5f + i * 11.8f, labels[i], vals[i], 9.5f, 9.7f, 180.0f);
+    }
+    Hint rh[] = { { 0, "Esc", L("返回", "Back") } };
+    draw_bottom(NULL, 0, rh, 1);
+}
+
+/* ---- items ---- */
+static void item_display_value(int cat, const ItemDef *it, char *out, size_t n)
+{
+    (void)cat;
+    out[0] = 0;
+    switch (it->type) {
+    case T_SLIDER: {
+        int v = (it->id == IT_BRIGHT) ? g_s.bright
+              : (it->id == IT_UISCALE) ? cfg_scale : g_s.vol;
+        snprintf(out, n, "%d%%", v);
+        break;
+    }
+    case T_TOGGLE:
+        snprintf(out, n, "%s", item_toggle_get(it->id) ? L("开", "On") : L("关", "Off"));
+        break;
+    case T_CHOICE:
+        snprintf(out, n, "%s", item_choice_label(it->id, item_choice_cur(it->id), 1));
+        break;
+    case T_TEXT:
+        if (it->id == IT_BT_ALIAS) snprintf(out, n, "%s", g_s.bt.alias[0] ? g_s.bt.alias : "-");
+        break;
+    default: break;
+    }
+}
+
+static void render_items(long long now)
+{
+    draw_bg();
+    Page *p = top();
+    if (p->cat < 0 || p->cat >= CAT_COUNT) return;
+    draw_topbar(cfg_lang ? g_cats[p->cat].en : g_cats[p->cat].zh, now);
+    gfx_rrect(UI_CARD_X, UI_CARD_Y, UI_CARD_W, UI_CARD_H, 9, C_CARD, 255);
+    gfx_rrect_stroke(UI_CARD_X + 0.5f, UI_CARD_Y + 0.5f, UI_CARD_W - 1, UI_CARD_H - 1, 8.5f, 1.0f, C_CARD_EDGE, 255);
+    const CatItems *ci = &g_cat_items[p->cat];
+    if (p->sel >= ci->n) p->sel = ci->n - 1;
+    if (p->sel < 0) p->sel = 0;
+    const int rows = UI_ROWS;
+    if (p->sel < p->top) p->top = p->sel;
+    if (p->sel >= p->top + rows) p->top = p->sel - rows + 1;
+    if (p->top > ci->n - rows) p->top = ci->n - rows;
+    if (p->top < 0) p->top = 0;
+    for (int r = 0; r < rows; r++) {
+        int idx = p->top + r;
+        if (idx >= ci->n) break;
+        const ItemDef *it = &ci->items[idx];
+        float ry = UI_LIST_Y + r * UI_ROW_H;
+        float cy = ry + 10.2f;
+        int sel = (idx == p->sel);
+        if (sel) {
+            gfx_rrect(7.0f, ry, 306.0f, UI_SEL_H, 6.8f, C_HL, 255);
+            gfx_rrect_stroke(7.5f, ry + 0.5f, 305.0f, UI_SEL_H - 1, 6.3f, 1.0f, C_HL_EDGE, 190);
+            gfx_rrect(10.5f, cy - 6.2f, 2.8f, 12.4f, 1.4f, C_ACCENT, 255);
+        }
+        const char *label = cfg_lang ? it->en : it->zh;
+        uint16_t lcol = sel ? C_TEXT : C_DIM;
+        draw_text_fit_cy(20, cy, label, 13.2f, 150.0f, lcol, 255, 0);
+        char val[80];
+        item_display_value(p->cat, it, val, sizeof(val));
+        if (it->type == T_SLIDER) {
+            int vmin = 0, vmax = 100;
+            int v = (it->id == IT_BRIGHT) ? g_s.bright
+                  : (it->id == IT_UISCALE) ? cfg_scale : g_s.vol;
+            if (it->id == IT_UISCALE) { vmin = 100; vmax = 300; }
+            float x0 = 128.0f, x1 = 250.0f;
+            gfx_rrect(x0, cy - 2.0f, x1 - x0, 4.0f, 2.0f, RGB565(27, 41, 65), 255);
+            float fw = (x1 - x0) * (float)clampi(v - vmin, 0, vmax - vmin) / (float)(vmax - vmin);
+            if (fw > 0.5f)
+                gfx_rrect(x0, cy - 2.0f, fw, 4.0f, 2.0f, sel ? C_ACCENT : C_ACCENT_D, 255);
+            float kx = x0 + fw;
+            gfx_circle(kx, cy, 5.4f, RGB565(10, 18, 31), 220);
+            gfx_circle(kx, cy, 4.8f, C_TEXT, 255);
+            if (sel) gfx_circle_stroke(kx, cy, 5.8f, 1.2f, C_ACCENT, 255);
+            draw_text_fit_cy(304, cy, val, 11.5f, 44.0f, sel ? C_TEXT : C_DIM, 255, 2);
+        } else if (it->type == T_TOGGLE) {
+            int on = item_toggle_get(it->id);
+            draw_text_fit_cy(274, cy, val, 11.2f, 60.0f, C_DIM, 255, 2);
+            float px0 = 282.0f, pw = 24.0f, ph = 14.0f;
+            gfx_rrect(px0, cy - ph * 0.5f, pw, ph, ph * 0.5f, on ? C_ACCENT : RGB565(33, 49, 75), 255);
+            if (!on) gfx_rrect_stroke(px0 + 0.5f, cy - ph * 0.5f + 0.5f, pw - 1, ph - 1, ph * 0.5f - 0.5f, 1.0f, C_CARD_EDGE, 255);
+            float kx = on ? px0 + pw - 7.0f : px0 + 7.0f;
+            gfx_circle(kx, cy, 5.3f, on ? C_TEXT : C_DIM, 255);
+        } else if (it->type == T_TEXT) {
+            draw_text_fit_cy(292, cy, val, 12.2f, 105.0f, sel ? C_TEXT : C_DIM, 255, 2);
+            gfx_icon(IC_ARROW_RIGHT, 304.0f, cy, 4.8f, C_DIMMER, 255);
+        } else if (it->type == T_CHOICE) {
+            draw_text_fit_cy(292, cy, val, 12.2f, 100.0f, sel ? C_TEXT : C_DIM, 255, 2);
+            gfx_icon(IC_ARROW_RIGHT, 304.0f, cy, 4.8f, C_DIMMER, 255);
+        } else {
+            gfx_icon(IC_ARROW_RIGHT, 304.0f, cy, 5.0f, C_DIMMER, 255);
+        }
+    }
+    if (ci->n > rows) {
+        float th = 109.0f * rows / ci->n;
+        float ty = 30.0f + (109.0f - th) * p->top / (ci->n - rows);
+        gfx_rrect(312.2f, 30.0f, 2.2f, 109.0f, 1.1f, C_FAINT, 255);
+        gfx_rrect(312.2f, ty, 2.2f, th, 1.1f, C_DIM, 220);
+    }
+    Hint lh[] = { { IC_ARROW_LEFT, "", "" }, { IC_ARROW_RIGHT, "", L("调整", "Adjust") } };
+    Hint rh[] = { { 0, "Enter", L("确定", "Select") }, { 0, "Esc", L("返回", "Back") } };
+    draw_bottom(lh, 2, rh, 2);
+}
+
+
+/* ---- choice ---- */
+static void render_choice(long long now)
+{
+    draw_bg();
+    Page *p = top();
+    if (p->cat < 0 || p->cat >= CAT_COUNT) return;
+    const ItemDef *it = &g_cat_items[p->cat].items[p->item_idx];
+    draw_topbar(cfg_lang ? it->en : it->zh, now);
+    gfx_rrect(UI_CARD_X, UI_CARD_Y, UI_CARD_W, UI_CARD_H, 9, C_CARD, 255);
+    gfx_rrect_stroke(UI_CARD_X + 0.5f, UI_CARD_Y + 0.5f, UI_CARD_W - 1, UI_CARD_H - 1, 8.5f, 1.0f, C_CARD_EDGE, 255);
+    int cnt = item_choice_count(it->id);
+    int cur = item_choice_cur(it->id);
+    const int rows = UI_ROWS;
+    if (p->sel < p->top) p->top = p->sel;
+    if (p->sel >= p->top + rows) p->top = p->sel - rows + 1;
+    if (p->top > cnt - rows) p->top = cnt - rows;
+    if (p->top < 0) p->top = 0;
+    for (int r = 0; r < rows; r++) {
+        int idx = p->top + r;
+        if (idx >= cnt) break;
+        float ry = UI_LIST_Y + r * UI_ROW_H;
+        float cy = ry + 10.2f;
+        int sel = (idx == p->sel);
+        if (sel) {
+            gfx_rrect(7.0f, ry, 306.0f, UI_SEL_H, 6.8f, C_HL, 255);
+            gfx_rrect_stroke(7.5f, ry + 0.5f, 305.0f, UI_SEL_H - 1, 6.3f, 1.0f, C_HL_EDGE, 190);
+            gfx_rrect(10.5f, cy - 6.2f, 2.8f, 12.4f, 1.4f, C_ACCENT, 255);
+        }
+        const char *lab = item_choice_label(it->id, idx, 0);
+        draw_text_fit_cy(24, cy, lab, 13.2f, 250.0f, sel ? C_TEXT : C_DIM, 255, 0);
+        if (idx == cur) gfx_icon(IC_CHECK, 303.0f, cy, 6.0f, sel ? C_ACCENT : C_DIM, 255);
+    }
+    if (cnt > rows) {
+        float th = 109.0f * rows / cnt;
+        float ty = 30.0f + (109.0f - th) * p->top / (cnt - rows);
+        gfx_rrect(312.2f, 30.0f, 2.2f, 109.0f, 1.1f, C_FAINT, 255);
+        gfx_rrect(312.2f, ty, 2.2f, th, 1.1f, C_DIM, 220);
+    }
+    Hint lh[] = { { IC_ARROW_UP, "", "" }, { IC_ARROW_DOWN, "", L("选择", "Select") } };
+    Hint rh[] = { { 0, "Enter", L("确定", "OK") }, { 0, "Esc", L("返回", "Back") } };
+    draw_bottom(lh, 2, rh, 2);
+}
+
+/* ---- text ---- */
+static void render_text(long long now)
+{
+    (void)now;
+    draw_bg();
+    draw_topbar(g_text_title, now);
+    gfx_rrect(UI_CARD_X, UI_CARD_Y, UI_CARD_W, UI_CARD_H, 9, C_CARD, 255);
+    gfx_rrect_stroke(UI_CARD_X + 0.5f, UI_CARD_Y + 0.5f, UI_CARD_W - 1, UI_CARD_H - 1, 8.5f, 1.0f, C_CARD_EDGE, 255);
+    draw_text_fit_cy(20, 42.0f, g_text_label, 12.2f, 284.0f, C_DIM, 255, 0);
+    /* input box */
+    gfx_rrect(16, 53, 288, 40, 8, RGB565(14, 25, 42), 255);
+    gfx_rrect_stroke(16.5f, 53.5f, 287.0f, 39.0f, 7.5f, 1.5f, C_HL_EDGE, 235);
+    int masked = (g_text_kind == TXT_WIFI_PASS || g_text_kind == TXT_HIDDEN_PASS);
+    char show[96];
+    if (masked) {
+        int l = g_text_len < 60 ? g_text_len : 60;
+        memset(show, '*', (size_t)l);
+        show[l] = 0;
+    } else {
+        snprintf(show, sizeof(show), "%s", g_text_buf);
+    }
+    float cy = 73.0f;
+    if (g_text_len == 0) {
+        draw_text_cy(28, cy, masked ? L("请输入密码", "Enter password") : L("请输入", "Type here"), 13.0f, C_DIMMER, 255, 0);
+    } else {
+        draw_text_fit_cy(28, cy, show, 15.0f, 264.0f, C_TEXT, 255, 0);
+    }
+    int tw = gfx_text_w(show, 15.0f);
+    if (tw > 264) tw = 264;
+    if (g_text_blink) {
+        gfx_rrect((float)(28 + tw + 1), 63.0f, 1.8f, 20.0f, 0.9f, C_ACCENT, 255);
+    }
+    draw_text_fit_cy(20, 108.0f, g_text_hint, 11.0f, 284.0f, C_DIMMER, 255, 0);
+    /* character count for non-password */
+    if (!masked) {
+        char cc[32];
+        snprintf(cc, sizeof(cc), "%d/%d", g_text_len, (int)sizeof(g_text_buf) - 2);
+        draw_text_cy(304, 130.0f, cc, 10.0f, C_DIMMER, 255, 2);
+    }
+    Hint lh[] = { { 0, "Esc", L("取消", "Cancel") } };
+    Hint rh[] = { { 0, "Enter", L("确认", "Confirm") } };
+    draw_bottom(lh, 1, rh, 1);
+}
+
+/* ---- info ---- */
+static void render_info(long long now)
+{
+    draw_bg();
+    Page *p = top();
+    if (p->info_kind == INFO_DEVICE) { render_device_page(now); return; }
+    draw_topbar(info_title(p->info_kind), now);
+    gfx_rrect(UI_CARD_X, UI_CARD_Y, UI_CARD_W, UI_CARD_H, 9, C_CARD, 255);
+    gfx_rrect_stroke(UI_CARD_X + 0.5f, UI_CARD_Y + 0.5f, UI_CARD_W - 1, UI_CARD_H - 1, 8.5f, 1.0f, C_CARD_EDGE, 255);
+    int rows = UI_INFO_ROWS;
+    int max_top = g_info_n > rows ? g_info_n - rows : 0;
+    if (p->top > max_top) p->top = max_top;
+    if (p->top < 0) p->top = 0;
+    for (int r = 0; r < rows; r++) {
+        int idx = p->top + r;
+        if (idx >= g_info_n) break;
+        float cy = 39.0f + r * 16.2f;
+        draw_text_fit_cy(18, cy, g_info[idx], 11.2f, 280.0f, idx == 0 ? C_TEXT : RGB565(206, 218, 234), 255, 0);
+    }
+    if (g_info_n > rows) {
+        float th = 109.0f * rows / g_info_n;
+        float ty = 30.0f + (109.0f - th) * p->top / (g_info_n - rows);
+        gfx_rrect(311.8f, 30.0f, 2.2f, 109.0f, 1.1f, C_FAINT, 255);
+        gfx_rrect(311.8f, ty, 2.2f, th, 1.1f, C_DIM, 220);
+    }
+    Hint lh[] = { { IC_ARROW_DOWN, "", L("翻页", "Scroll") } };
+    Hint rh[] = { { 0, "Esc", L("返回", "Back") } };
+    if (g_info_n > rows) draw_bottom(lh, 1, rh, 1);
+    else draw_bottom(NULL, 0, rh, 1);
+}
+
+/* ---- wifi ---- */
+static void draw_signal_bars(float right_x, float cy, int signal)
+{
+    uint16_t col = signal >= 66 ? C_GREEN : (signal >= 40 ? C_YELLOW : C_ORANGE);
+    for (int i = 0; i < 4; i++) {
+        float h = 2.5f + i * 1.8f;
+        int on = signal >= (i + 1) * 20;
+        float x = right_x - (4 - i) * 4.2f;
+        gfx_rrect(x, cy + 4.5f - h, 2.8f, h, 1.0f, on ? col : RGB565(38, 54, 80), 255);
+    }
+}
+
+static void render_wifi(long long now)
+{
+    draw_bg();
+    draw_topbar(L("Wi-Fi 网络", "Wi-Fi Networks"), now);
+    Page *p = top();
+    gfx_rrect(6, 23, 308, 125, 8, C_CARD, 255);
+    gfx_rrect_stroke(6.5f, 23.5f, 307.0f, 124.0f, 7.5f, 1.0f, C_CARD_EDGE, 255);
+    if (!g_s.wifi_en) {
+        gfx_icon(IC_WIFI, 160.0f, 66.0f, 15.0f, C_DIMMER, 255);
+        draw_text_cy(160, 94.0f, L("Wi-Fi 已关闭", "Wi-Fi is off"), 11.0f, C_DIM, 255, 1);
+        draw_text_cy(160, 110.0f, L("请先在 设置 → Wi-Fi 中启用", "Enable Wi-Fi in Settings first"), 9.2f, C_DIMMER, 255, 1);
+        Hint rh[] = { { 0, "Esc", L("返回", "Back") } };
+        draw_bottom(NULL, 0, rh, 1);
+        draw_toast(now);
+        return;
+    }
+    if (g_wifi_n == 0) {
+        const char *msg = g_wifi_pending ? L("正在扫描…", "Scanning…") : L("未发现网络", "No networks found");
+        draw_text_cy(160, 82.0f, msg, 10.5f, C_DIM, 255, 1);
+    }
+    int rows = 6;
+    if (g_wifi_sel < g_wifi_top) g_wifi_top = g_wifi_sel;
+    if (g_wifi_sel >= g_wifi_top + rows) g_wifi_top = g_wifi_sel - rows + 1;
+    if (g_wifi_top > g_wifi_n - rows) g_wifi_top = g_wifi_n - rows;
+    if (g_wifi_top < 0) g_wifi_top = 0;
+    for (int r = 0; r < rows; r++) {
+        int idx = g_wifi_top + r;
+        if (idx >= g_wifi_n) break;
+        WifiNet *w = &g_wifi[idx];
+        int ry = 28 + r * 18;
+        float cy = ry + 8.5f;
+        int sel = (idx == g_wifi_sel);
+        if (sel) {
+            gfx_rrect(9, (float)ry, 302, 17, 6, C_HL, 255);
+            gfx_rrect_stroke(9.5f, ry + 0.5f, 301, 16, 5.5f, 1.0f, C_HL_EDGE, 190);
+            gfx_rrect(12.0f, cy - 5.0f, 2.2f, 10.0f, 1.1f, C_ACCENT, 255);
+        }
+        draw_text_fit_cy(21, cy, w->ssid, 10.5f, 214.0f, sel ? C_TEXT : C_DIM, 255, 0);
+        draw_signal_bars(276.0f, cy, w->signal);
+        if (w->secure) gfx_icon(IC_LOCK, 288.0f, cy, 4.8f, sel ? C_DIM : C_DIMMER, 255);
+        if (w->in_use) gfx_icon(IC_CHECK, 299.0f, cy, 4.8f, C_ACCENT, 255);
+    }
+    if (g_wifi_n > rows) {
+        float th = 113.0f * rows / g_wifi_n;
+        float ty = 27.0f + (113.0f - th) * g_wifi_top / (g_wifi_n - rows);
+        gfx_rrect(311.0f, 27, 2.4f, 113, 1.2f, C_FAINT, 255);
+        gfx_rrect(311.0f, ty, 2.4f, th, 1.2f, C_DIM, 220);
+    }
+    Hint lh[] = { { IC_ARROW_UP, "", "" }, { IC_ARROW_DOWN, "", L("选择", "Select") } };
+    Hint rh[] = { { 0, "Enter", L("连接", "Connect") }, { 0, "Esc", L("返回", "Back") } };
+    draw_bottom(lh, 2, rh, 2);
+}
+
+/* ---- bt list ---- */
+static void render_bt(long long now)
+{
+    draw_bg();
+    draw_topbar(g_bt_mode ? L("扫描到的设备", "Devices Found") : L("已配对设备", "Paired Devices"), now);
+    gfx_rrect(UI_CARD_X, UI_CARD_Y, UI_CARD_W, UI_CARD_H, 9, C_CARD, 255);
+    gfx_rrect_stroke(UI_CARD_X + 0.5f, UI_CARD_Y + 0.5f, UI_CARD_W - 1, UI_CARD_H - 1, 8.5f, 1.0f, C_CARD_EDGE, 255);
+    if (g_bt_n == 0) {
+        draw_text_cy(160, 85.0f, L("未发现蓝牙设备", "No Bluetooth devices found"), 13.0f, C_DIM, 255, 1);
+    }
+    const int rows = UI_ROWS;
+    if (g_bt_sel < g_bt_top) g_bt_top = g_bt_sel;
+    if (g_bt_sel >= g_bt_top + rows) g_bt_top = g_bt_sel - rows + 1;
+    if (g_bt_top > g_bt_n - rows) g_bt_top = g_bt_n - rows;
+    if (g_bt_top < 0) g_bt_top = 0;
+    for (int r = 0; r < rows; r++) {
+        int idx = g_bt_top + r;
+        if (idx >= g_bt_n) break;
+        BtDev *d = &g_bt[idx];
+        float ry = UI_LIST_Y + r * UI_ROW_H;
+        float cy = ry + 10.2f;
+        int sel = (idx == g_bt_sel);
+        if (sel) {
+            gfx_rrect(7.0f, ry, 306.0f, UI_SEL_H, 6.8f, C_HL, 255);
+            gfx_rrect_stroke(7.5f, ry + 0.5f, 305.0f, UI_SEL_H - 1, 6.3f, 1.0f, C_HL_EDGE, 190);
+            gfx_rrect(10.5f, cy - 6.2f, 2.8f, 12.4f, 1.4f, C_ACCENT, 255);
+        }
+        gfx_icon(IC_BLUETOOTH, 23.0f, cy, 5.2f, sel ? C_ACCENT : C_DIMMER, 255);
+        draw_text_fit_cy(34, cy, d->name, 13.0f, 180.0f, sel ? C_TEXT : C_DIM, 255, 0);
+        if (idx == g_bt_connected_idx)
+            gfx_icon(IC_CHECK, 301.5f, cy, 5.6f, C_ACCENT, 255);
+        else
+            draw_text_cy(300, cy, d->mac, 8.6f, C_DIMMER, 255, 2);
+    }
+    if (g_bt_n > rows) {
+        float th = 109.0f * rows / g_bt_n;
+        float ty = 30.0f + (109.0f - th) * g_bt_top / (g_bt_n - rows);
+        gfx_rrect(312.2f, 30.0f, 2.2f, 109.0f, 1.1f, C_FAINT, 255);
+        gfx_rrect(312.2f, ty, 2.2f, th, 1.1f, C_DIM, 220);
+    }
+    Hint lh[] = { { IC_ARROW_UP, "", "" }, { IC_ARROW_DOWN, "", L("选择", "Select") } };
+    Hint rh[] = { { 0, "Enter", L("连接", "Connect") }, { 0, "Esc", L("返回", "Back") } };
+    draw_bottom(lh, 2, rh, 2);
+}
+
+/* ---- time set ---- */
+static void render_timeset(long long now)
+{
+    (void)now;
+    draw_bg();
+    draw_topbar(L("手动设置时间", "Set Time"), now);
+    gfx_rrect(UI_CARD_X, UI_CARD_Y, UI_CARD_W, UI_CARD_H, 9, C_CARD, 255);
+    gfx_rrect_stroke(UI_CARD_X + 0.5f, UI_CARD_Y + 0.5f, UI_CARD_W - 1, UI_CARD_H - 1, 8.5f, 1.0f, C_CARD_EDGE, 255);
+    const char *labs_zh[] = { "年", "月", "日", "时", "分" };
+    const char *labs_en[] = { "Year", "Month", "Day", "Hour", "Minute" };
+    for (int i = 0; i < 5; i++) {
+        float ry = UI_LIST_Y + i * UI_ROW_H;
+        float cy = ry + 10.2f;
+        int sel = (i == g_ts_field);
+        if (sel) {
+            gfx_rrect(7.0f, ry, 306.0f, UI_SEL_H, 6.8f, C_HL, 255);
+            gfx_rrect_stroke(7.5f, ry + 0.5f, 305.0f, UI_SEL_H - 1, 6.3f, 1.0f, C_HL_EDGE, 190);
+            gfx_rrect(10.5f, cy - 6.2f, 2.8f, 12.4f, 1.4f, C_ACCENT, 255);
+        }
+        draw_text_cy(22, cy, cfg_lang ? labs_en[i] : labs_zh[i], 13.2f, sel ? C_TEXT : C_DIM, 255, 0);
+        char val[16];
+        if (i == 0) snprintf(val, sizeof(val), "%04d", g_ts_vals[i]);
+        else snprintf(val, sizeof(val), "%02d", g_ts_vals[i]);
+        draw_text_cy(306, cy, val, 14.0f, sel ? C_ACCENT : C_TEXT, 255, 2);
+        if (sel) {
+            gfx_icon(IC_ARROW_LEFT, 240.0f, cy, 4.8f, C_DIM, 255);
+            gfx_icon(IC_ARROW_RIGHT, 264.0f, cy, 4.8f, C_DIM, 255);
+        }
+    }
+    Hint lh[] = { { IC_ARROW_UP, "", "" }, { IC_ARROW_DOWN, "", L("选择", "Field") }, { IC_ARROW_LEFT, "", "" }, { IC_ARROW_RIGHT, "", L("调整", "Adjust") } };
+    Hint rh[] = { { 0, "Enter", L("下一步", "Next") }, { 0, "Esc", L("返回", "Back") } };
+    draw_bottom(lh, 4, rh, 2);
+}
+
+/* ---- confirm ---- */
+static void render_confirm(long long now)
+{
+    draw_bg();
+    Page *p = top();
+    draw_topbar(L("确认", "Confirm"), now);
+    gfx_rrect(30, 29, 260, 112, 12, C_CARD, 255);
+    gfx_rrect_stroke(30.5f, 29.5f, 259.0f, 111.0f, 11.5f, 1.4f, C_CARD_EDGE, 255);
+    int is_reboot = (p->confirm_action == CA_REBOOT);
+    int is_time = (p->confirm_action == CA_TIME);
+    gfx_icon(is_time ? IC_CLOCK : (is_reboot ? IC_REBOOT : IC_POWER), 160.0f, 47.0f, 10.5f,
+             is_time ? C_ACCENT : (is_reboot ? C_ACCENT : C_ORANGE), 255);
+    const char *title = is_time ? L("写入硬件时钟？", "Write to RTC?")
+                       : (is_reboot ? L("重启设备？", "Reboot device?") : L("关闭设备？", "Power off device?"));
+    char tmsg[64];
+    if (is_time) snprintf(tmsg, sizeof(tmsg), "%04d-%02d-%02d %02d:%02d", g_ts_vals[0], g_ts_vals[1], g_ts_vals[2], g_ts_vals[3], g_ts_vals[4]);
+    const char *msg = is_time ? tmsg
+                      : (is_reboot ? L("设备将立即重启。", "The device will restart now.")
+                                   : L("设备将立即关机，需重新开机。", "The device will power off now."));
+    draw_text_fit_cy(160, 68.0f, title, 14.0f, 236.0f, C_TEXT, 255, 1);
+    draw_text_fit_cy(160, 84.0f, msg, is_time ? 11.5f : 10.5f, 236.0f, C_DIM, 255, 1);
+    const char *bl = is_time ? L("否", "No") : L("取消", "Cancel");
+    const char *br = is_time ? L("是", "Yes") : (is_reboot ? L("重启", "Reboot") : L("关机", "Power Off"));
+    float bw = 104.0f, bh = 28.0f;
+    float bx0 = 51.0f, bx1 = 165.0f;
+    float by = 99.0f;
+    /* cancel */
+    gfx_rrect(bx0, by, bw, bh, 8, p->sel == 0 ? C_HL : RGB565(16, 27, 45), 255);
+    gfx_rrect_stroke(bx0 + 0.5f, by + 0.5f, bw - 1, bh - 1, 7.5f, 1.2f, p->sel == 0 ? C_HL_EDGE : C_CARD_EDGE, 255);
+    draw_text_cy((int)(bx0 + bw * 0.5f), by + bh * 0.5f, bl, 12.5f, C_TEXT, 255, 1);
+    /* confirm */
+    uint16_t cfill = (is_time || is_reboot) ? C_ACCENT : RGB565(186, 63, 73);
+    gfx_rrect(bx1, by, bw, bh, 8, p->sel == 1 ? cfill : RGB565(16, 27, 45), 255);
+    gfx_rrect_stroke(bx1 + 0.5f, by + 0.5f, bw - 1, bh - 1, 7.5f, 1.2f, p->sel == 1 ? cfill : C_CARD_EDGE, 255);
+    draw_text_cy((int)(bx1 + bw * 0.5f), by + bh * 0.5f, br, 12.5f, C_TEXT, 255, 1);
+    Hint lh[] = { { IC_ARROW_LEFT, "", "" }, { IC_ARROW_RIGHT, "", L("选择", "Select") } };
+    Hint rh[] = { { 0, "Enter", L("确定", "OK") }, { 0, "Esc", L("取消", "Cancel") } };
+    draw_bottom(lh, 2, rh, 2);
+}
+
+/* ---- lock ---- */
+static void render_lock(long long now)
+{
+    (void)now;
+    gfx_gradient(RGB565(7, 12, 22), RGB565(4, 7, 13));
+    /* subtle top/bottom vignette borders */
+    struct tm tm;
+    sys_localtime(&tm);
+    char clk[16];
+    snprintf(clk, sizeof(clk), "%02d:%02d", tm.tm_hour, tm.tm_min);
+    gfx_icon(IC_LOCK, 160.0f, 20.0f, 8.0f, C_DIM, 255);
+    draw_text_cy(160, 55.0f, clk, 48.0f, C_TEXT, 255, 1);
+    static const char *wd_zh[] = { "日", "一", "二", "三", "四", "五", "六" };
+    static const char *wd_en[] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
+    static const char *mon_en[] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+    char date[64];
+    if (cfg_lang) {
+        snprintf(date, sizeof(date), "%s, %s %d", wd_en[tm.tm_wday % 7], mon_en[tm.tm_mon % 12], tm.tm_mday);
+    } else {
+        snprintf(date, sizeof(date), "%d年%d月%d日 星期%s", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, wd_zh[tm.tm_wday % 7]);
+    }
+    draw_text_cy(160, 93.0f, date, 12.0f, C_DIM, 255, 1);
+    if (g_lock_awake) {
+        draw_text_cy(160, 130.0f, L("按 Enter 解锁", "Press Enter to unlock"), 11.5f, C_ACCENT, 255, 1);
+    }
+    draw_text_cy(160, 155.0f, "ZERO", 10.5f, C_YELLOW, 180, 1);
+}
+
+/* ---- top-level render ---- */
+void app_render(long long now)
+{
+    if (g_locked) {
+        render_lock(now);
+        if (g_busy) draw_busy(now);
+        return;
+    }
+    Page *p = top();
+    switch (p->kind) {
+    case PAGE_HOME: render_home(now); break;
+    case PAGE_CATS: render_cats(now); break;
+    case PAGE_ITEMS: render_items(now); break;
+    case PAGE_CHOICE: render_choice(now); break;
+    case PAGE_TEXT: render_text(now); break;
+    case PAGE_INFO: render_info(now); break;
+    case PAGE_WIFI: render_wifi(now); break;
+    case PAGE_BT: render_bt(now); break;
+    case PAGE_TIMESET: render_timeset(now); break;
+    case PAGE_CONFIRM: render_confirm(now); break;
+    default: render_home(now); break;
+    }
+    if (p->kind != PAGE_WIFI) draw_toast(now);
+    if (g_busy) draw_busy(now);
+}
+
+/* ======================== init ======================== */
+void app_init(void)
+{
+    cfg_load();
+    apply_font_profile(cfg_font);
+    gfx_theme_set(cfg_theme);
+    apply_ui_scale();
+    g_s.bright = 100;
+    g_s.vol = 60;
+    snprintf(g_s.tz, sizeof(g_s.tz), "Asia/Shanghai");
+    g_s.ntp = 1;
+    g_s.synced = 1;
+    g_s.rtc = 1;
+    apps_load();
+    apps_state_load();
+    g_apps_fs_sig = apps_fs_sig();
+    long long now = sys_now_ms();
+    g_last_activity = now;
+    g_sp = 1;
+    memset(&g_st[0], 0, sizeof(g_st[0]));
+    g_st[0].kind = PAGE_HOME;
+    g_home_target = 0;
+    g_home_sel = 0;
+    car_eval(now);
+    device_info_refresh();
+    status_refresh_light();
+    sys_bt_info(&g_s.bt);
+    struct tm tm;
+    sys_localtime(&tm);
+    snprintf(g_last_clk_str, sizeof(g_last_clk_str), "%02d:%02d", tm.tm_hour, tm.tm_min);
+    g_last_clk_check = now;
+    g_light_ts = now;
+    g_heavy_ts = -1000000;
+}
+
+void app_set_lang(int lang)
+{
+    cfg_lang = lang ? 1 : 0;
+}
+
+/* ======================== simulation setups ======================== */
+int app_sim_screen(const char *name)
+{
+    g_locked = 0;
+    g_lock_awake = 0;
+    home_overlay_reset();
+    g_busy = NULL;
+    g_toast_until = 0;
+    g_car_anim = 0;
+    g_sp = 1;
+    memset(&g_st[0], 0, sizeof(g_st[0]));
+    g_st[0].kind = PAGE_HOME;
+    g_home_target = 0;
+    g_home_sel = 0;
+    g_car_pos = 0.0f;
+    g_last_ts = 0;
+    long long now = sys_now_ms();
+    g_last_activity = now;
+    status_refresh_heavy(now, 1);
+    if (!strcmp(name, "home")) return 1;
+    if (!strcmp(name, "drawer")) { g_drawer_open = 1; g_drawer_anim = 1.0f; g_drawer_sel = 0; return 1; }
+    if (!strcmp(name, "drawer2")) { g_drawer_open = 1; g_drawer_anim = 1.0f; g_drawer_sel = g_draw_n > 12 ? 12 : (g_draw_n > 0 ? g_draw_n - 1 : 0); return 1; }
+    if (!strcmp(name, "bar")) { g_bar_focus = QS_BRIGHT; return 1; }
+    if (!strcmp(name, "bar_settings")) { g_bar_focus = QS_SETTINGS; return 1; }
+    if (!strcmp(name, "bar_wifi")) { g_bar_focus = QS_WIFI; return 1; }
+    if (!strcmp(name, "bar_power")) { g_bar_focus = QS_POWER; return 1; }
+    if (!strcmp(name, "bar_clock")) { g_bar_focus = QS_CLOCK; return 1; }
+    if (!strcmp(name, "quick_bright")) { g_bar_focus = QS_BRIGHT; quick_open_panel(QS_BRIGHT, now); g_quick_anim = 1.0f; return 1; }
+    if (!strcmp(name, "quick_vol")) { g_bar_focus = QS_VOL; quick_open_panel(QS_VOL, now); g_quick_anim = 1.0f; return 1; }
+    if (!strcmp(name, "quick_wifi")) { g_bar_focus = QS_WIFI; quick_open_panel(QS_WIFI, now); g_quick_anim = 1.0f; return 1; }
+    if (!strcmp(name, "quick_bt")) { g_bar_focus = QS_BT; quick_open_panel(QS_BT, now); g_quick_anim = 1.0f; return 1; }
+    if (!strcmp(name, "quick_batt")) { g_bar_focus = QS_BATT; quick_open_panel(QS_BATT, now); g_quick_anim = 1.0f; return 1; }
+    if (!strcmp(name, "quick_power")) { g_bar_focus = QS_POWER; quick_open_panel(QS_POWER, now); g_quick_anim = 1.0f; return 1; }
+    if (!strcmp(name, "quick_clock")) { g_bar_focus = QS_CLOCK; quick_open_panel(QS_CLOCK, now); g_quick_anim = 1.0f; return 1; }
+    if (!strcmp(name, "menu")) { g_app_menu_open = 1; g_app_menu_app = 0; g_app_menu_sel = 0; return 1; }
+    if (!strcmp(name, "lock")) { g_locked = 1; g_lock_awake = 1; return 1; }
+    if (!strcmp(name, "cats")) { Page p = {0}; p.kind = PAGE_CATS; p.sel = 0; push_page(&p); return 1; }
+    if (!strcmp(name, "cats_sys")) { Page p = {0}; p.kind = PAGE_CATS; p.sel = CAT_SYS; p.top = CAT_SYS - UI_ROWS + 1; push_page(&p); return 1; }
+    if (!strcmp(name, "screen")) { Page p = {0}; p.kind = PAGE_ITEMS; p.cat = 0; p.sel = 0; push_page(&p); return 1; }
+    if (!strcmp(name, "darktime")) {
+        Page c = {0}; c.kind = PAGE_CATS; c.sel = 0; push_page(&c);
+        Page p = {0}; p.kind = PAGE_ITEMS; p.cat = 0; p.sel = 1; push_page(&p);
+        Page q = {0}; q.kind = PAGE_CHOICE; q.cat = 0; q.item_idx = 1; q.sel = 0; push_page(&q);
+        return 1;
+    }
+    if (!strcmp(name, "sound")) { Page p = {0}; p.kind = PAGE_ITEMS; p.cat = 1; p.sel = 0; push_page(&p); return 1; }
+    if (!strcmp(name, "wifi")) { Page p = {0}; p.kind = PAGE_ITEMS; p.cat = 2; p.sel = 0; push_page(&p); return 1; }
+    if (!strcmp(name, "wifilist")) {
+        Page p = {0}; p.kind = PAGE_WIFI; push_page(&p);
+        g_wifi_sel = 0; g_wifi_top = 0; wifi_reload();
+        g_wifi_pending = 0;
+        return 1;
+    }
+    if (!strcmp(name, "wifipass")) {
+        Page p = {0}; p.kind = PAGE_WIFI; push_page(&p);
+        g_wifi_sel = 0; wifi_reload();
+        open_text(TXT_WIFI_PASS, L("输入密码", "Enter Password"), "BM_WIFI_2.4G", "abcd", L("输入 Wi-Fi 密码后按 Enter 连接", "Enter password and press Enter"), now);
+        return 1;
+    }
+    if (!strcmp(name, "bt")) {
+        sys_bt_set_powered(1);
+        BtInfo bi; if (sys_bt_info(&bi) == 0) g_s.bt = bi;
+        Page p = {0}; p.kind = PAGE_ITEMS; p.cat = 4; p.sel = 0; push_page(&p); return 1;
+    }
+    if (!strcmp(name, "btlist")) {
+        g_bt_mode = 0; g_bt_n = sys_bt_scan(g_bt, 24, 1); g_bt_sel = 0; g_bt_top = 0; g_bt_connected_idx = 0;
+        Page p = {0}; p.kind = PAGE_BT; push_page(&p); return 1;
+    }
+    if (!strcmp(name, "btscan")) {
+        g_bt_mode = 1; g_bt_n = sys_bt_scan(g_bt, 24, 0); g_bt_sel = 1; g_bt_top = 0; g_bt_connected_idx = 0;
+        Page p = {0}; p.kind = PAGE_BT; push_page(&p); return 1;
+    }
+    if (!strcmp(name, "ext")) { Page p = {0}; p.kind = PAGE_ITEMS; p.cat = CAT_EXT; p.sel = 0; push_page(&p); return 1; }
+    if (!strcmp(name, "battery")) { open_info(INFO_BATTERY, now); return 1; }
+    if (!strcmp(name, "datetime")) { Page p = {0}; p.kind = PAGE_ITEMS; p.cat = CAT_TIME; p.sel = 1; push_page(&p); return 1; }
+    if (!strcmp(name, "timeinfo")) { open_info(INFO_TIME, now); return 1; }
+    if (!strcmp(name, "timeset")) { open_time_set(now); return 1; }
+    if (!strcmp(name, "system")) { Page p = {0}; p.kind = PAGE_ITEMS; p.cat = CAT_SYS; p.sel = 0; push_page(&p); return 1; }
+    if (!strcmp(name, "storage")) { open_info(INFO_STORAGE, now); return 1; }
+    if (!strcmp(name, "about")) { open_info(INFO_ABOUT, now); return 1; }
+    if (!strcmp(name, "device")) { open_info(INFO_DEVICE, now); return 1; }
+    if (!strcmp(name, "dev")) { Page p = {0}; p.kind = PAGE_ITEMS; p.cat = CAT_DEV; p.sel = 0; push_page(&p); return 1; }
+    if (!strcmp(name, "user")) { Page p = {0}; p.kind = PAGE_ITEMS; p.cat = CAT_USER; p.sel = 0; push_page(&p); return 1; }
+    if (!strcmp(name, "userinfo")) { open_info(INFO_USER, now); return 1; }
+    if (!strcmp(name, "adb")) { open_info(INFO_ADB, now); return 1; }
+    if (!strcmp(name, "confirmtime")) { open_time_set(now); open_confirm(CA_TIME); return 1; }
+    if (!strcmp(name, "lang")) {
+        Page q = {0}; q.kind = PAGE_CHOICE; q.cat = CAT_SYS; q.item_idx = 1; q.sel = cfg_lang; push_page(&q); return 1;
+    }
+    if (!strcmp(name, "font")) {
+        Page c = {0}; c.kind = PAGE_CATS; c.sel = 0; push_page(&c);
+        Page p = {0}; p.kind = PAGE_ITEMS; p.cat = 0; p.sel = 2; push_page(&p);
+        Page q = {0}; q.kind = PAGE_CHOICE; q.cat = 0; q.item_idx = 2; q.sel = cfg_font; push_page(&q);
+        return 1;
+    }
+    if (name[0] == 'F' && name[1] >= '0' && name[1] <= '7' && name[2] == 0) {
+        cfg_font = name[1] - '0';
+        apply_font_profile(cfg_font);
+        Page c = {0}; c.kind = PAGE_CATS; c.sel = 0; push_page(&c);
+        Page p = {0}; p.kind = PAGE_ITEMS; p.cat = 0; p.sel = 2; push_page(&p);
+        Page q = {0}; q.kind = PAGE_CHOICE; q.cat = 0; q.item_idx = 2; q.sel = cfg_font; push_page(&q);
+        return 1;
+    }
+    if (!strcmp(name, "confirm")) { open_confirm(CA_REBOOT); return 1; }
+    if (!strcmp(name, "text")) {
+        open_text(TXT_BT_ALIAS, L("设备别名", "Device Alias"), L("蓝牙名称", "Bluetooth name"), "M5Zero", L("其他设备搜索时显示的名称", "Name shown to other devices"), now);
+        return 1;
+    }
+    if (!strcmp(name, "ethinfo")) { open_info(INFO_ETH, now); return 1; }
+    if (!strcmp(name, "speaker")) { Page p = {0}; p.kind = PAGE_ITEMS; p.cat = CAT_ETH; p.sel = 0; push_page(&p); return 1; }
+    return 0;
+}

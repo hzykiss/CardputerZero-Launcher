@@ -1,0 +1,1080 @@
+#include "system.h"
+
+#include <arpa/inet.h>
+#include <ctype.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <ifaddrs.h>
+#include <netinet/in.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <sys/types.h>
+#include <sys/utsname.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+int g_sim = 0;
+void (*sys_present_cb)(void) = NULL;
+void (*sys_drain_input_cb)(void) = NULL;
+
+static char g_root[512] = "/usr/share/APPLaunch";
+static char g_cfg_path[512] = "";
+static char g_ip[40] = "0.0.0.0";
+
+/* ---------------- sim state ---------------- */
+static int sim_bright = 100;
+static int sim_vol = 60;
+static int sim_wifi_on = 1;
+static char sim_wifi_ssid[64] = "BM_WIFI_2.4G";
+static int sim_wifi_connected = 1;
+static int sim_bt_powered = 0;
+static int sim_bt_disc = 0;
+static char sim_bt_alias[64] = "M5StackZero";
+static int sim_ext5v = 0, sim_grove5v = 0;
+static int sim_ntp = 1;
+static int sim_adb_enabled = 0;
+static long sim_time_off = 0;
+static int sim_wifi_scan_gen = 0;
+
+void sys_set_root(const char *root)
+{
+    if (root && *root) snprintf(g_root, sizeof(g_root), "%s", root);
+}
+
+const char *sys_root(void) { return g_root; }
+
+const char *sys_home(void)
+{
+    const char *h = getenv("HOME");
+    return h ? h : "/root";
+}
+
+long long sys_now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
+}
+
+int sys_read_file(const char *path, char *buf, size_t cap)
+{
+    if (!buf || cap == 0) return -1;
+    FILE *f = fopen(path, "rb");
+    if (!f) { buf[0] = 0; return -1; }
+    size_t n = fread(buf, 1, cap - 1, f);
+    fclose(f);
+    buf[n] = 0;
+    return (int)n;
+}
+
+
+int sys_write_file(const char *path, const char *data)
+{
+    FILE *f = fopen(path, "wb");
+    if (!f) return -1;
+    size_t n = data ? strlen(data) : 0;
+    if (n && fwrite(data, 1, n, f) != n) { fclose(f); return -1; }
+    fclose(f);
+    return 0;
+}
+
+int sys_read_int_file(const char *path, int def)
+{
+    char b[64];
+    if (sys_read_file(path, b, sizeof(b)) < 0) return def;
+    char *p = b;
+    while (*p && isspace((unsigned char)*p)) p++;
+    if (!*p) return def;
+    return atoi(p);
+}
+
+int sys_write_int_file(const char *path, int val)
+{
+    FILE *f = fopen(path, "w");
+    if (!f) return -1;
+    int rc = fprintf(f, "%d\n", val);
+    fclose(f);
+    return rc > 0 ? 0 : -1;
+}
+
+void sys_reap(void)
+{
+    if (g_sim) return;
+    int st;
+    while (waitpid(-1, &st, WNOHANG) > 0) { }
+}
+
+/* run command, capture stdout (cap bytes), return exit code; -1 on spawn error */
+static int run_cmd(char *const argv[], char *out, size_t cap, int *exit_code)
+{
+    if (out && cap) out[0] = 0;
+    if (exit_code) *exit_code = -1;
+    if (g_sim) return -1;
+    int pfd[2];
+    if (pipe(pfd) != 0) return -1;
+    pid_t pid = fork();
+    if (pid < 0) { close(pfd[0]); close(pfd[1]); return -1; }
+    if (pid == 0) {
+        close(pfd[0]);
+        dup2(pfd[1], STDOUT_FILENO);
+        close(pfd[1]);
+        int dn = open("/dev/null", O_RDWR);
+        if (dn >= 0) { dup2(dn, STDIN_FILENO); dup2(dn, STDERR_FILENO); if (dn > 2) close(dn); }
+        setenv("LC_ALL", "C", 1);
+        execvp(argv[0], argv);
+        _exit(127);
+    }
+    close(pfd[1]);
+    size_t len = 0;
+    char tmp[512];
+    for (;;) {
+        ssize_t n = read(pfd[0], tmp, sizeof(tmp));
+        if (n > 0) {
+            if (out && cap > 1) {
+                size_t room = cap - 1 - len;
+                size_t cpy = (size_t)n < room ? (size_t)n : room;
+                memcpy(out + len, tmp, cpy);
+                len += cpy;
+                out[len] = 0;
+            }
+        } else if (n == 0) break;
+        else if (errno != EINTR) break;
+    }
+    close(pfd[0]);
+    int st = 0;
+    while (waitpid(pid, &st, 0) < 0) {
+        if (errno != EINTR) break;
+    }
+    int rc = -1;
+    if (WIFEXITED(st)) rc = WEXITSTATUS(st);
+    else if (WIFSIGNALED(st)) rc = 128 + WTERMSIG(st);
+    if (exit_code) *exit_code = rc;
+    return 0;
+}
+
+static int cmd_ok(char *const argv[])
+{
+    int ec = -1;
+    if (run_cmd(argv, NULL, 0, &ec) < 0) return -1;
+    return ec == 0 ? 0 : -1;
+}
+
+/* run the root helper installed at /usr/local/bin/zero-priv (via sudo -n) */
+static int priv_ok(char *const argv[])
+{
+    char *args[16];
+    int k = 0;
+    args[k++] = "sudo";
+    args[k++] = "-n";
+    args[k++] = "/usr/local/bin/zero-priv";
+    for (int i = 0; argv[i] && k < 15; i++) args[k++] = argv[i];
+    args[k] = NULL;
+    return cmd_ok(args);
+}
+
+/* ---------------- config ---------------- */
+int cfg_lang = 0;
+int cfg_font = 6; /* RGLauncherUI-PixelMono.ttf default */
+int cfg_theme = 0;
+int cfg_icon_style = 0;
+int cfg_scale = 130;
+int cfg_dark_time = 0;
+int cfg_external_kb = 0;
+int cfg_eth_on = 0;
+int cfg_sound = 1;
+int cfg_bt_named_only = 1;
+
+static const int g_dark_secs[] = { 0, 10, 30, 60, 120, 180, 300 };
+
+int cfg_dark_seconds(void)
+{
+    if (cfg_dark_time < 0 || cfg_dark_time > 6) return 0;
+    return g_dark_secs[cfg_dark_time];
+}
+
+void cfg_load(void)
+{
+    const char *e = getenv("ZERO_LAUNCHER_LANG");
+    if (e && (strcmp(e, "en") == 0 || strcmp(e, "EN") == 0)) cfg_lang = 1;
+    if (!g_cfg_path[0]) {
+        const char *cp = getenv("ZERO_LAUNCHER_CFG");
+        if (cp && *cp) snprintf(g_cfg_path, sizeof(g_cfg_path), "%s", cp);
+        else snprintf(g_cfg_path, sizeof(g_cfg_path), "%s/.config/zero-launcher/conf", sys_home());
+    }
+    char buf[1024];
+    if (sys_read_file(g_cfg_path, buf, sizeof(buf)) < 0) return;
+    char *save = NULL;
+    for (char *line = strtok_r(buf, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+        char *eq = strchr(line, '=');
+        if (!eq) continue;
+        *eq = 0;
+        const char *k = line, *v = eq + 1;
+        if (strcmp(k, "lang") == 0) cfg_lang = atoi(v) ? 1 : 0;
+        else if (strcmp(k, "font") == 0) { int fnt = atoi(v); if (fnt >= 0 && fnt <= 7) cfg_font = fnt; }
+        else if (strcmp(k, "theme") == 0) cfg_theme = atoi(v) ? 1 : 0;
+        else if (strcmp(k, "icon_style") == 0) { int ic = atoi(v); if (ic >= 0 && ic <= 2) cfg_icon_style = ic; }
+        else if (strcmp(k, "scale") == 0) { int sc = atoi(v); if (sc >= 100 && sc <= 300) cfg_scale = (sc / 5) * 5; }
+        else if (strcmp(k, "dark_time") == 0) { int d = atoi(v); if (d >= 0 && d <= 6) cfg_dark_time = d; }
+        else if (strcmp(k, "external_kb") == 0) cfg_external_kb = atoi(v) ? 1 : 0;
+        else if (strcmp(k, "eth") == 0) cfg_eth_on = atoi(v) ? 1 : 0;
+        else if (strcmp(k, "sound") == 0) cfg_sound = atoi(v) ? 1 : 0;
+        else if (strcmp(k, "bt_named_only") == 0) cfg_bt_named_only = atoi(v) ? 1 : 0;
+    }
+}
+
+void cfg_save(void)
+{
+    if (!g_cfg_path[0]) cfg_load();
+    char dir[512];
+    snprintf(dir, sizeof(dir), "%s", g_cfg_path);
+    char *slash = strrchr(dir, '/');
+    if (slash) {
+        *slash = 0;
+        for (char *p = dir + 1; *p; p++) {
+            if (*p == '/') { *p = 0; mkdir(dir, 0755); *p = '/'; }
+        }
+        mkdir(dir, 0755);
+    }
+    FILE *f = fopen(g_cfg_path, "w");
+    if (!f) return;
+    fprintf(f, "lang=%d\nfont=%d\ntheme=%d\nicon_style=%d\nscale=%d\ndark_time=%d\nexternal_kb=%d\neth=%d\nsound=%d\nbt_named_only=%d\n",
+            cfg_lang, cfg_font, cfg_theme, cfg_icon_style, cfg_scale, cfg_dark_time, cfg_external_kb, cfg_eth_on, cfg_sound, cfg_bt_named_only);
+    fclose(f);
+}
+
+/* ---------------- brightness ---------------- */
+int sys_backlight_max(void)
+{
+    if (g_sim) return 100;
+    int m = sys_read_int_file("/sys/class/backlight/backlight/max_brightness", 100);
+    return m > 0 ? m : 100;
+}
+
+int sys_brightness_get(void)
+{
+    if (g_sim) return sim_bright;
+    int max = sys_backlight_max();
+    int raw = sys_read_int_file("/sys/class/backlight/backlight/brightness", max);
+    int pct = (int)((long)raw * 100 / max + 50 / (max > 0 ? max : 1));
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    return pct;
+}
+
+int sys_brightness_set(int pct)
+{
+    if (pct < 1) pct = 1;
+    if (pct > 100) pct = 100;
+    if (g_sim) { sim_bright = pct; return 0; }
+    int max = sys_backlight_max();
+    return sys_write_int_file("/sys/class/backlight/backlight/brightness", (int)((long)pct * max / 100));
+}
+
+void sys_backlight_raw(int raw)
+{
+    if (raw < 0) raw = 0;
+    if (g_sim) { sim_bright = raw; return; }
+    sys_write_int_file("/sys/class/backlight/backlight/brightness", raw);
+}
+
+int sys_saved_brightness_get(void) { return sys_brightness_get(); }
+
+/* ---------------- volume ---------------- */
+int sys_volume_get(void)
+{
+    if (g_sim) return sim_vol;
+    char out[256];
+    char *args[] = { "wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@", NULL };
+    int ec = -1;
+    if (run_cmd(args, out, sizeof(out), &ec) < 0 || ec != 0) return sim_vol;
+    char *p = strstr(out, "Volume:");
+    if (!p) return sim_vol;
+    float v = strtof(p + 7, NULL);
+    int pct = (int)(v * 100.0f + 0.5f);
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    sim_vol = pct;
+    return pct;
+}
+
+int sys_volume_set(int pct)
+{
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    sim_vol = pct;
+    if (g_sim) return 0;
+    char val[32];
+    snprintf(val, sizeof(val), "%.2f", pct / 100.0f);
+    char *args[] = { "wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", val, NULL };
+    return cmd_ok(args);
+}
+
+/* ---------------- rfkill helpers ---------------- */
+static int rfkill_find(const char *type)
+{
+    for (int i = 0; i < 16; i++) {
+        char path[128], t[32];
+        snprintf(path, sizeof(path), "/sys/class/rfkill/rfkill%d/type", i);
+        if (sys_read_file(path, t, sizeof(t)) < 0) continue;
+        size_t l = strlen(t);
+        while (l > 0 && (t[l - 1] == '\n' || t[l - 1] == '\r')) t[--l] = 0;
+        if (strcmp(t, type) == 0) return i;
+    }
+    return -1;
+}
+
+static int rfkill_state(const char *type)
+{
+    int idx = rfkill_find(type);
+    if (idx < 0) return -1;
+    char path[128];
+    snprintf(path, sizeof(path), "/sys/class/rfkill/rfkill%d/state", idx);
+    return sys_read_int_file(path, 0);
+}
+
+/* try to toggle rfkill through /dev/rfkill (may need permission) */
+static void rfkill_write_all(int type, int blocked)
+{
+    if (g_sim) return;
+    int fd = open("/dev/rfkill", O_WRONLY | O_NONBLOCK);
+    if (fd < 0) return;
+    struct { uint32_t idx; uint8_t type; uint8_t op; uint8_t soft; uint8_t hard; } __attribute__((packed)) ev;
+    ev.idx = 0;
+    ev.type = (uint8_t)type;   /* 1=wlan, 2=bluetooth */
+    ev.op = 3;                 /* RFKILL_OP_CHANGE_ALL */
+    ev.soft = blocked ? 1 : 0;
+    ev.hard = 0;
+    ssize_t n = write(fd, &ev, sizeof(ev));
+    (void)n;
+    close(fd);
+}
+
+/* ---------------- wifi ---------------- */
+int sys_wlan_link_up(void)
+{
+    if (g_sim) return (sim_wifi_on && sim_wifi_connected) ? 1 : 0;
+    char b[32];
+    if (sys_read_file("/sys/class/net/wlan0/operstate", b, sizeof(b)) < 0) return 0;
+    return strncmp(b, "up", 2) == 0 ? 1 : 0;
+}
+
+int sys_wifi_enabled(void)
+{
+    if (g_sim) return sim_wifi_on;
+    int st = rfkill_state("wlan");
+    if (st < 0) return 1;
+    return st > 0 ? 1 : 0;
+}
+
+int sys_wifi_set_enabled(int on)
+{
+    if (g_sim) { sim_wifi_on = on ? 1 : 0; if (!on) sim_wifi_connected = 0; return 0; }
+    char *args[] = { "nmcli", "radio", "wifi", on ? "on" : "off", NULL };
+    if (cmd_ok(args) == 0) return 0;
+    char *pargs[] = { "wifi", on ? "on" : "off", NULL };
+    return priv_ok(pargs);
+}
+
+int sys_wifi_connected(char *ssid, size_t n)
+{
+    if (ssid && n) ssid[0] = 0;
+    if (g_sim) {
+        if (!sim_wifi_on || !sim_wifi_connected) return 0;
+        if (ssid && n) snprintf(ssid, n, "%s", sim_wifi_ssid);
+        return 1;
+    }
+    char out[2048];
+    char *args[] = { "nmcli", "-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device", "status", NULL };
+    int ec = -1;
+    if (run_cmd(args, out, sizeof(out), &ec) < 0 || ec != 0) return 0;
+    char *save = NULL;
+    for (char *line = strtok_r(out, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+        char *f[4] = { NULL, NULL, NULL, NULL };
+        char *p = line;
+        for (int i = 0; i < 4; i++) {
+            f[i] = p;
+            char *c = strchr(p, ':');
+            if (c) { *c = 0; p = c + 1; } else { p = p + strlen(p); }
+        }
+        if ((strcmp(f[0], "wlan0") == 0 || (f[1] && strcmp(f[1], "wifi") == 0)) &&
+            f[2] && strcmp(f[2], "connected") == 0) {
+            if (ssid && n) snprintf(ssid, n, "%s", f[3] ? f[3] : "");
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int sys_wifi_scan(WifiNet *nets, int max)
+{
+    if (!nets || max <= 0) return 0;
+    if (g_sim) {
+        int n = 0;
+        WifiNet *w = &nets[n++];
+        snprintf(w->ssid, sizeof(w->ssid), "%s", sim_wifi_ssid); w->signal = 78; w->secure = 1; w->in_use = sim_wifi_connected && sim_wifi_on;
+        if (n < max) { snprintf(nets[n].ssid, sizeof(nets[n].ssid), "BM_WIFI_5G"); nets[n].signal = 64; nets[n].secure = 1; nets[n].in_use = 0; n++; }
+        if (n < max) { snprintf(nets[n].ssid, sizeof(nets[n].ssid), "ZeroLab-Guest"); nets[n].signal = 41; nets[n].secure = 0; nets[n].in_use = 0; n++; }
+        if (n < max && (sim_wifi_scan_gen & 1)) { snprintf(nets[n].ssid, sizeof(nets[n].ssid), "TP-LINK_9F2C"); nets[n].signal = 30; nets[n].secure = 1; nets[n].in_use = 0; n++; }
+        if (n < max && (sim_wifi_scan_gen & 1)) { snprintf(nets[n].ssid, sizeof(nets[n].ssid), "ChinaNet-7Kx2"); nets[n].signal = 22; nets[n].secure = 1; nets[n].in_use = 0; n++; }
+        return n;
+    }
+    char out[8192];
+    char *args[] = { "nmcli", "-t", "-f", "SSID,SIGNAL,SECURITY,IN-USE", "device", "wifi", "list", NULL };
+    int ec = -1;
+    if (run_cmd(args, out, sizeof(out), &ec) < 0 || ec != 0) return 0;
+    int n = 0;
+    char *save = NULL;
+    for (char *line = strtok_r(out, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+        if (!*line) continue;
+        /* split into up to 4 fields, keeping empties (SSID may itself contain ':') */
+        char *fields[4] = { line, "", "", "" };
+        char *p = line;
+        for (int i = 0; i < 3; i++) {
+            char *c = strchr(p, ':');
+            if (!c) break;
+            *c = 0;
+            fields[i] = p;
+            p = c + 1;
+            fields[i + 1] = p;
+        }
+        /* for SSID containing colons the naive split misaligns; require numeric signal */
+        while (strchr(fields[1], ':') || (fields[1][0] && !isdigit((unsigned char)fields[1][0]))) {
+            /* re-join field0/field1 and re-split from the right is complex; skip malformed */
+            break;
+        }
+        const char *ssid = fields[0];
+        int sig = atoi(fields[1]);
+        const char *sec = fields[2];
+        const char *use = fields[3];
+        if (!*ssid) continue;
+        if (strcmp(ssid, "--") == 0) continue;
+        int secure = (*sec && strcmp(sec, "--") != 0) ? 1 : 0;
+        int in_use = (strchr(use, '*') != NULL);
+        int found = -1;
+        for (int i = 0; i < n; i++) {
+            if (strcmp(nets[i].ssid, ssid) == 0) { found = i; break; }
+        }
+        if (found >= 0) {
+            if (sig > nets[found].signal) nets[found].signal = sig;
+            if (in_use) nets[found].in_use = 1;
+            if (secure) nets[found].secure = 1;
+        } else if (n < max) {
+            snprintf(nets[n].ssid, sizeof(nets[n].ssid), "%s", ssid);
+            nets[n].signal = sig;
+            nets[n].secure = secure;
+            nets[n].in_use = in_use;
+            n++;
+        }
+    }
+    /* sort: in_use first, then signal desc */
+    for (int i = 1; i < n; i++) {
+        WifiNet key = nets[i];
+        int j = i - 1;
+        while (j >= 0 && ((nets[j].in_use < key.in_use) ||
+                          (nets[j].in_use == key.in_use && nets[j].signal < key.signal))) {
+            nets[j + 1] = nets[j];
+            j--;
+        }
+        nets[j + 1] = key;
+    }
+    return n;
+}
+
+void sys_wifi_rescan_async(void)
+{
+    if (g_sim) { sim_wifi_scan_gen ^= 1; return; }
+    pid_t pid = fork();
+    if (pid == 0) {
+        int dn = open("/dev/null", O_RDWR);
+        if (dn >= 0) { dup2(dn, 0); dup2(dn, 1); dup2(dn, 2); if (dn > 2) close(dn); }
+        setenv("LC_ALL", "C", 1);
+        execlp("nmcli", "nmcli", "device", "wifi", "rescan", (char *)NULL);
+        _exit(127);
+    }
+}
+
+int sys_wifi_connect(const char *ssid, const char *pass)
+{
+    if (!ssid) return -1;
+    if (g_sim) {
+        snprintf(sim_wifi_ssid, sizeof(sim_wifi_ssid), "%s", ssid);
+        sim_wifi_connected = sim_wifi_on ? 1 : 0;
+        return 0;
+    }
+    char *args[12];
+    int k = 0;
+    args[k++] = "nmcli";
+    args[k++] = "--wait";
+    args[k++] = "20";
+    args[k++] = "device";
+    args[k++] = "wifi";
+    args[k++] = "connect";
+    args[k++] = (char *)ssid;
+    if (pass && *pass) {
+        args[k++] = "password";
+        args[k++] = (char *)pass;
+    }
+    args[k++] = "ifname";
+    args[k++] = "wlan0";
+    args[k] = NULL;
+    return cmd_ok(args);
+}
+
+/* ---------------- ethernet ---------------- */
+int sys_eth_info(char lines[][96], int max)
+{
+    int n = 0;
+    if (max <= 0) return 0;
+    if (g_sim) {
+        snprintf(lines[n++], 96, "MAC: 02:00:00:00:00:01");
+        if (n < max) snprintf(lines[n++], 96, "Link: no cable");
+        if (n < max) snprintf(lines[n++], 96, "State: unavailable");
+        return n;
+    }
+    char b[64];
+    if (sys_read_file("/sys/class/net/eth0/address", b, sizeof(b)) < 0) {
+        snprintf(lines[n++], 96, "No eth0 device");
+        return n;
+    }
+    char *nl = strchr(b, '\n'); if (nl) *nl = 0;
+    snprintf(lines[n++], 96, "MAC: %s", b);
+    if (n < max) {
+        b[0] = 0;
+        sys_read_file("/sys/class/net/eth0/operstate", b, sizeof(b));
+        nl = strchr(b, '\n'); if (nl) *nl = 0;
+        snprintf(lines[n++], 96, "State: %s", b);
+    }
+    if (n < max) {
+        int speed = sys_read_int_file("/sys/class/net/eth0/speed", -1);
+        if (speed >= 0) snprintf(lines[n++], 96, "Speed: %d Mb/s", speed);
+    }
+    return n;
+}
+
+int sys_eth_set_enabled(int on)
+{
+    cfg_eth_on = on ? 1 : 0;
+    cfg_save();
+    if (g_sim) return 0;
+    char *args[] = { "nmcli", "device", "set", "eth0", "managed", on ? "yes" : "no", NULL };
+    cmd_ok(args);
+    return 0;
+}
+
+/* ---------------- bluetooth ---------------- */
+static void trim(char *s)
+{
+    char *p = s;
+    while (*p && isspace((unsigned char)*p)) p++;
+    if (p != s) memmove(s, p, strlen(p) + 1);
+    size_t l = strlen(s);
+    while (l > 0 && isspace((unsigned char)s[l - 1])) s[--l] = 0;
+}
+
+int sys_bt_info(BtInfo *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (g_sim) {
+        out->present = 1;
+        out->powered = sim_bt_powered;
+        out->discoverable = sim_bt_disc;
+        snprintf(out->alias, sizeof(out->alias), "%s", sim_bt_alias);
+        snprintf(out->mac, sizeof(out->mac), "F0:40:AF:90:59:0D");
+        return 0;
+    }
+    char outbuf[2048];
+    char *args[] = { "bluetoothctl", "show", NULL };
+    int ec = -1;
+    if (run_cmd(args, outbuf, sizeof(outbuf), &ec) < 0 || ec != 0) return -1;
+    char *save = NULL;
+    for (char *line = strtok_r(outbuf, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+        trim(line);
+        if (strncmp(line, "Controller ", 11) == 0) {
+            out->present = 1;
+            sscanf(line + 11, "%19[^ ]", out->mac);
+        } else if (strncmp(line, "Powered:", 8) == 0) {
+            out->powered = strstr(line + 8, "yes") != NULL;
+        } else if (strncmp(line, "Discoverable:", 13) == 0) {
+            out->discoverable = strstr(line + 13, "yes") != NULL;
+        } else if (strncmp(line, "Alias:", 6) == 0) {
+            snprintf(out->alias, sizeof(out->alias), "%s", line + 6);
+            trim(out->alias);
+        }
+    }
+    return 0;
+}
+
+int sys_bt_set_powered(int on)
+{
+    if (g_sim) { sim_bt_powered = on ? 1 : 0; return 0; }
+    /* rfkill type: 1=wlan 2=bluetooth; unblock to allow power on */
+    rfkill_write_all(2, on ? 0 : 1);
+    if (!on) {
+        char *args[] = { "bluetoothctl", "power", "off", NULL };
+        if (cmd_ok(args) == 0) return 0;
+    }
+    for (int i = 0; i < 12; i++) {
+        char *args[] = { "bluetoothctl", "power", "on", NULL };
+        if (cmd_ok(args) == 0) return 0;
+        usleep(250 * 1000);
+    }
+    char *pargs[] = { "bluetooth", "on", NULL };
+    return priv_ok(pargs);
+}
+
+int sys_bt_set_alias(const char *alias)
+{
+    if (!alias) return -1;
+    if (g_sim) { snprintf(sim_bt_alias, sizeof(sim_bt_alias), "%s", alias); return 0; }
+    char *args[] = { "bluetoothctl", "system-alias", (char *)alias, NULL };
+    return cmd_ok(args);
+}
+
+int sys_bt_set_discoverable(int on)
+{
+    if (g_sim) { sim_bt_disc = on ? 1 : 0; return 0; }
+    char *args[] = { "bluetoothctl", "discoverable", on ? "on" : "off", NULL };
+    return cmd_ok(args);
+}
+
+static void add_bt_dev(BtDev *devs, int *n, int max, const char *mac, const char *name, int paired)
+{
+    for (int i = 0; i < *n; i++) {
+        if (strcasecmp(devs[i].mac, mac) == 0) {
+            if (name && *name && (!devs[i].name[0] || strcmp(devs[i].name, mac) == 0))
+                snprintf(devs[i].name, sizeof(devs[i].name), "%s", name);
+            if (paired) devs[i].paired = 1;
+            return;
+        }
+    }
+    if (*n >= max) return;
+    BtDev *d = &devs[*n];
+    memset(d, 0, sizeof(*d));
+    snprintf(d->mac, sizeof(d->mac), "%s", mac);
+    snprintf(d->name, sizeof(d->name), "%s", (name && *name) ? name : mac);
+    d->paired = paired;
+    (*n)++;
+}
+
+static void parse_bt_lines(char *out, BtDev *devs, int *n, int max, int paired)
+{
+    char *save = NULL;
+    for (char *line = strtok_r(out, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+        /* strip ANSI escapes */
+        char clean[256];
+        size_t cl = 0;
+        for (char *p = line; *p && cl + 1 < sizeof(clean); p++) {
+            if (*p == '\x1b') {
+                if (p[1] == '[') { p += 2; while (*p && !((*p >= '@' && *p <= '~'))) p++; }
+                continue;
+            }
+            clean[cl++] = *p;
+        }
+        clean[cl] = 0;
+        char *p = strstr(clean, "Device ");
+        if (!p) continue;
+        p += 7;
+        char mac[20] = { 0 };
+        int i = 0;
+        while (*p && *p != ' ' && i < 19) mac[i++] = *p++;
+        mac[i] = 0;
+        if (strlen(mac) != 17) continue;
+        while (*p == ' ') p++;
+        if (strncmp(p, "RSSI:", 5) == 0 || strncmp(p, "TxPower:", 8) == 0 ||
+            strncmp(p, "ManufacturerData", 16) == 0 || strncmp(p, "RSSI", 4) == 0)
+            continue;
+        add_bt_dev(devs, n, max, mac, p, paired);
+    }
+}
+
+int sys_bt_scan(BtDev *devs, int max, int paired_only)
+{
+    if (!devs || max <= 0) return 0;
+    int n = 0;
+    if (g_sim) {
+        add_bt_dev(devs, &n, max, "AA:BB:CC:11:22:33", "M5Stack Keyboard", 1);
+        add_bt_dev(devs, &n, max, "11:22:33:44:55:66", "Pixel Buds Pro", 1);
+        add_bt_dev(devs, &n, max, "66:55:44:33:22:11", "Xbox Controller", 1);
+        if (!paired_only) {
+            add_bt_dev(devs, &n, max, "DE:AD:BE:EF:00:01", "BLE-HID-Device", 0);
+            add_bt_dev(devs, &n, max, "F0:1A:2B:3C:4D:5E", "Cardputer-Adv", 0);
+        }
+        return n;
+    }
+    char out[8192];
+    if (paired_only) {
+        char *args[] = { "bluetoothctl", "devices", "Paired", NULL };
+        int ec = -1;
+        if (run_cmd(args, out, sizeof(out), &ec) == 0 && ec == 0)
+            parse_bt_lines(out, devs, &n, max, 1);
+        return n;
+    }
+    /* mark paired devices first */
+    char paired_out[4096];
+    int ec = -1;
+    {
+        char *args[] = { "bluetoothctl", "devices", "Paired", NULL };
+        if (run_cmd(args, paired_out, sizeof(paired_out), &ec) == 0 && ec == 0)
+            parse_bt_lines(paired_out, devs, &n, max, 1);
+    }
+    {
+        char *args[] = { "bluetoothctl", "--timeout", "6", "scan", "on", NULL };
+        if (run_cmd(args, out, sizeof(out), &ec) == 0 && ec == 0)
+            parse_bt_lines(out, devs, &n, max, 0);
+    }
+    return n;
+}
+
+int sys_bt_connect(const char *mac)
+{
+    if (!mac) return -1;
+    if (g_sim) return 0;
+    char *args[] = { "bluetoothctl", "connect", (char *)mac, NULL };
+    return cmd_ok(args);
+}
+
+/* ---------------- gpio leds ---------------- */
+int sys_led_get(const char *name)
+{
+    int *simv = NULL;
+    if (strcmp(name, "ext_5v_out") == 0) simv = &sim_ext5v;
+    else if (strcmp(name, "grove_5v_out") == 0) simv = &sim_grove5v;
+    if (g_sim) return simv ? *simv : 0;
+    char path[128];
+    snprintf(path, sizeof(path), "/sys/class/leds/%s/brightness", name);
+    return sys_read_int_file(path, 0) > 0 ? 1 : 0;
+}
+
+void sys_led_set(const char *name, int on)
+{
+    if (strcmp(name, "ext_5v_out") == 0) sim_ext5v = on ? 1 : 0;
+    else if (strcmp(name, "grove_5v_out") == 0) sim_grove5v = on ? 1 : 0;
+    if (g_sim) return;
+    char path[128];
+    snprintf(path, sizeof(path), "/sys/class/leds/%s/brightness", name);
+    sys_write_int_file(path, on ? 1 : 0);
+}
+
+/* ---------------- battery ---------------- */
+BatteryInfo sys_battery(void)
+{
+    BatteryInfo b;
+    memset(&b, 0, sizeof(b));
+    if (g_sim) {
+        b.present = 1; b.pct = 8; b.charging = 1; b.voltage_mv = 3669; b.current_ma = 607; b.temp_c10 = 320;
+        b.remain_mah = 140; b.full_mah = 1685;
+        return b;
+    }
+    char dir[256] = "/sys/class/power_supply/bq27220-0";
+    /* fallback: scan power_supply for type Battery */
+    char path[320];
+    snprintf(path, sizeof(path), "%s/capacity", dir);
+    if (sys_read_file(path, (char[8]){0}, 1) < 0) {
+        for (int i = 0; i < 16; i++) {
+            char type[32];
+            snprintf(path, sizeof(path), "/sys/class/power_supply/bq27220-%d/type", i);
+            if (sys_read_file(path, type, sizeof(type)) < 0) continue;
+            if (strncmp(type, "Battery", 7) == 0) { snprintf(dir, sizeof(dir), "/sys/class/power_supply/bq27220-%d", i); break; }
+        }
+    }
+    snprintf(path, sizeof(path), "%s/capacity", dir);
+    int cap = sys_read_int_file(path, -1);
+    if (cap < 0) return b;
+    b.present = 1;
+    b.pct = cap;
+    snprintf(path, sizeof(path), "%s/voltage_now", dir);
+    int v = sys_read_int_file(path, 0);
+    b.voltage_mv = (v > 100000 ? v / 1000 : v);
+    snprintf(path, sizeof(path), "%s/current_now", dir);
+    int c = sys_read_int_file(path, 0);
+    b.current_ma = (c > 10000 ? c / 1000 : c);
+    snprintf(path, sizeof(path), "%s/temp", dir);
+    b.temp_c10 = sys_read_int_file(path, 0);
+    snprintf(path, sizeof(path), "%s/charge_now", dir);
+    int cn = sys_read_int_file(path, 0);
+    b.remain_mah = cn > 100000 ? cn / 1000 : (cn > 0 ? cn : 0);
+    snprintf(path, sizeof(path), "%s/charge_full", dir);
+    int cf = sys_read_int_file(path, 0);
+    b.full_mah = cf > 100000 ? cf / 1000 : (cf > 0 ? cf : 0);
+    char st[32] = "";
+    snprintf(path, sizeof(path), "%s/status", dir);
+    sys_read_file(path, st, sizeof(st));
+    if (strncmp(st, "Charging", 8) == 0) b.charging = 1;
+    else if (strncmp(st, "Full", 4) == 0) b.full = 1;
+    return b;
+}
+
+/* ---------------- time ---------------- */
+void sys_localtime(struct tm *tm)
+{
+    time_t t = time(NULL) + (g_sim ? sim_time_off : 0);
+    localtime_r(&t, tm);
+}
+
+int sys_ntp_get(void)
+{
+    if (g_sim) return sim_ntp;
+    char out[64];
+    char *args[] = { "timedatectl", "show", "-p", "NTP", "--value", NULL };
+    int ec = -1;
+    if (run_cmd(args, out, sizeof(out), &ec) < 0 || ec != 0) return 0;
+    return strstr(out, "yes") != NULL;
+}
+
+int sys_ntp_set(int on)
+{
+    if (g_sim) { sim_ntp = on ? 1 : 0; return 0; }
+    char *args[] = { "timedatectl", "set-ntp", on ? "true" : "false", NULL };
+    if (cmd_ok(args) == 0) return 0;
+    char *pargs[] = { "ntp", on ? "on" : "off", NULL };
+    return priv_ok(pargs);
+}
+
+int sys_set_time(int year, int mon, int day, int hour, int min)
+{
+    if (g_sim) {
+        struct tm tm;
+        memset(&tm, 0, sizeof(tm));
+        tm.tm_year = year - 1900; tm.tm_mon = mon - 1; tm.tm_mday = day;
+        tm.tm_hour = hour; tm.tm_min = min; tm.tm_sec = 0; tm.tm_isdst = -1;
+        time_t target = mktime(&tm);
+        sim_time_off = (long)(target - time(NULL));
+        return 0;
+    }
+    char val[64];
+    snprintf(val, sizeof(val), "%04d-%02d-%02d %02d:%02d:00", year, mon, day, hour, min);
+    char *args[] = { "timedatectl", "set-time", val, NULL };
+    if (cmd_ok(args) == 0) return 0;
+    char *pargs[] = { "settime", val, NULL };
+    return priv_ok(pargs);
+}
+
+int sys_timezone(char *out, size_t n)
+{
+    if (n) out[0] = 0;
+    if (g_sim) { if (n) snprintf(out, n, "Asia/Shanghai"); return 0; }
+    char *args[] = { "timedatectl", "show", "-p", "Timezone", "--value", NULL };
+    int ec = -1;
+    if (run_cmd(args, out, n, &ec) == 0 && ec == 0 && n) {
+        char *nl = strchr(out, '\n');
+        if (nl) *nl = 0;
+        if (out[0]) return 0;
+    }
+    if (sys_read_file("/etc/timezone", out, n) >= 0) {
+        char *nl = strchr(out, '\n');
+        if (nl) *nl = 0;
+    }
+    return 0;
+}
+
+int sys_clock_synced(void)
+{
+    if (g_sim) return 1;
+    char out[32];
+    char *args[] = { "timedatectl", "show", "-p", "NTPSynchronized", "--value", NULL };
+    int ec = -1;
+    if (run_cmd(args, out, sizeof(out), &ec) < 0 || ec != 0) return 0;
+    return strstr(out, "yes") != NULL;
+}
+
+int sys_rtc_present(void)
+{
+    if (g_sim) return 1;
+    return access("/dev/rtc0", F_OK) == 0;
+}
+
+/* ---------------- info / power / launch ---------------- */
+static void human_gb(unsigned long long bytes, char *out, size_t n)
+{
+    double g = bytes / (1024.0 * 1024.0 * 1024.0);
+    if (g >= 1.0) snprintf(out, n, "%.1f GB", g);
+    else snprintf(out, n, "%.0f MB", bytes / (1024.0 * 1024.0));
+}
+
+void sys_storage_info(char *used, size_t un, char *total, size_t tn, char *avail, size_t an, char *fs, size_t fn)
+{
+    if (g_sim) {
+        snprintf(used, un, "2.1 GB");
+        snprintf(total, tn, "5.8 GB");
+        snprintf(avail, an, "3.5 GB");
+        snprintf(fs, fn, "ext4");
+        return;
+    }
+    struct statvfs vfs;
+    if (statvfs("/", &vfs) != 0) {
+        snprintf(used, un, "?"); snprintf(total, tn, "?"); snprintf(avail, an, "?"); snprintf(fs, fn, "?");
+        return;
+    }
+    unsigned long long total_b = (unsigned long long)vfs.f_blocks * vfs.f_frsize;
+    unsigned long long avail_b = (unsigned long long)vfs.f_bavail * vfs.f_frsize;
+    unsigned long long used_b = total_b > avail_b ? total_b - avail_b : 0;
+    human_gb(used_b, used, un);
+    human_gb(total_b, total, tn);
+    human_gb(avail_b, avail, an);
+    snprintf(fs, fn, "ext4");
+}
+
+const char *sys_ip_address(void)
+{
+    if (g_sim) return "192.168.88.180";
+    struct ifaddrs *ifa = NULL;
+    if (getifaddrs(&ifa) == 0) {
+        char fallback[40] = "";
+        for (struct ifaddrs *i = ifa; i; i = i->ifa_next) {
+            if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET) continue;
+            if (strcmp(i->ifa_name, "lo") == 0) continue;
+            char buf[INET_ADDRSTRLEN] = "";
+            struct sockaddr_in *sin = (struct sockaddr_in *)i->ifa_addr;
+            if (!inet_ntop(AF_INET, &sin->sin_addr, buf, sizeof(buf))) continue;
+            if (strcmp(i->ifa_name, "wlan0") == 0) { snprintf(g_ip, sizeof(g_ip), "%s", buf); break; }
+            if (!fallback[0] && strncmp(i->ifa_name, "usb", 3) != 0) snprintf(fallback, sizeof(fallback), "%s", buf);
+        }
+        if (strcmp(g_ip, "0.0.0.0") == 0 && fallback[0]) snprintf(g_ip, sizeof(g_ip), "%s", fallback);
+        freeifaddrs(ifa);
+    }
+    return g_ip;
+}
+
+void sys_about_info(AboutInfo *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (g_sim) {
+        snprintf(out->sysname, sizeof(out->sysname), "Linux");
+        snprintf(out->release, sizeof(out->release), "6.1.0-zero-sim");
+        snprintf(out->hostname, sizeof(out->hostname), "M5StackZero");
+        snprintf(out->ip, sizeof(out->ip), "192.168.88.180");
+        out->uptime_s = 1234;
+        return;
+    }
+    struct utsname u;
+    if (uname(&u) == 0) {
+        snprintf(out->sysname, sizeof(out->sysname), "%s", u.sysname);
+        snprintf(out->release, sizeof(out->release), "%s", u.release);
+        snprintf(out->hostname, sizeof(out->hostname), "%s", u.nodename);
+    }
+    snprintf(out->ip, sizeof(out->ip), "%s", sys_ip_address());
+    char b[64];
+    if (sys_read_file("/proc/uptime", b, sizeof(b)) >= 0) out->uptime_s = (int)strtod(b, NULL);
+}
+
+void sys_account_info(char *user, size_t un, char *host, size_t hn)
+{
+    if (user && un) user[0] = 0;
+    if (host && hn) host[0] = 0;
+    if (g_sim) {
+        if (user && un) snprintf(user, un, "hzy");
+        if (host && hn) snprintf(host, hn, "M5StackZero");
+        return;
+    }
+    if (user && un) {
+        const char *name = getenv("USER");
+        if (!name || !*name) name = "hzy";
+        long uid = (long)getuid();
+        FILE *f = fopen("/etc/passwd", "r");
+        if (f) {
+            char line[512];
+            while (fgets(line, sizeof(line), f)) {
+                char *c1 = strchr(line, ':');
+                char *c2 = c1 ? strchr(c1 + 1, ':') : NULL;
+                if (!c2) continue;
+                *c1 = 0;
+                char *end = NULL;
+                long id = strtol(c1 + 1, &end, 10);
+                if (end != c1 + 1 && id == uid) { name = line; break; }
+            }
+            /* name may point into buffer; copy before closing is fine */
+            char tmp[64];
+            snprintf(tmp, sizeof(tmp), "%s", name);
+            fclose(f);
+            snprintf(user, un, "%s", tmp);
+        } else {
+            snprintf(user, un, "%s", name);
+        }
+    }
+    if (host && hn) {
+        if (gethostname(host, hn) != 0) snprintf(host, hn, "M5StackZero");
+        host[hn - 1] = 0;
+    }
+}
+
+int sys_adb_status(AdbInfo *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (g_sim) {
+        out->valid = 1;
+        out->enabled = sim_adb_enabled;
+        out->active = sim_adb_enabled;
+        out->peripheral = !sim_adb_enabled;
+        out->auths = 0;
+        return 0;
+    }
+    char buf[2048];
+    char *args[] = { "adb-status", NULL };
+    char *full[16];
+    int k = 0;
+    full[k++] = "sudo"; full[k++] = "-n"; full[k++] = "/usr/local/bin/zero-priv";
+    for (int i = 0; args[i] && k < 15; i++) full[k++] = args[i];
+    full[k] = NULL;
+    int ec = -1;
+    if (run_cmd(full, buf, sizeof(buf), &ec) < 0 || ec != 0) return -1;
+    out->valid = 1;
+    char *save = NULL;
+    for (char *line = strtok_r(buf, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+        trim(line);
+        if (strncmp(line, "peripheral=", 11) == 0) out->peripheral = strncmp(line + 11, "yes", 3) == 0;
+        else if (strncmp(line, "adbd=", 5) == 0) out->active = strcmp(line + 5, "active") == 0;
+        else if (strncmp(line, "enabled=", 8) == 0) out->enabled = strcmp(line + 8, "enabled") == 0;
+        else if (strncmp(line, "authorizations=", 15) == 0) out->auths = atoi(line + 15);
+    }
+    return 0;
+}
+
+int sys_adb_set(int on)
+{
+    if (g_sim) { sim_adb_enabled = on ? 1 : 0; return 0; }
+    char *args[] = { "adb-set", on ? "1" : "0", NULL };
+    return priv_ok(args);
+}
+
+int sys_reboot(void)
+{
+    if (g_sim) return 0;
+    char *args[] = { "systemctl", "reboot", NULL };
+    if (cmd_ok(args) == 0) return 0;
+    char *pargs[] = { "reboot", NULL };
+    return priv_ok(pargs);
+}
+
+int sys_poweroff(void)
+{
+    if (g_sim) return 0;
+    char *args[] = { "systemctl", "poweroff", NULL };
+    if (cmd_ok(args) == 0) return 0;
+    char *pargs[] = { "poweroff", NULL };
+    return priv_ok(pargs);
+}
+
+int sys_launch(const char *cmd)
+{
+    if (!cmd || !*cmd) return -1;
+    if (g_sim) return 0;
+    fflush(NULL);
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        setenv("LC_ALL", "C.UTF-8", 1);
+        execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
+        _exit(127);
+    }
+    int st = 0;
+    while (waitpid(pid, &st, 0) < 0) {
+        if (errno != EINTR) return -1;
+    }
+    if (WIFEXITED(st)) return WEXITSTATUS(st);
+    if (WIFSIGNALED(st)) return 128 + WTERMSIG(st);
+    return -1;
+}

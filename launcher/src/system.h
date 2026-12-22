@@ -1,0 +1,146 @@
+#ifndef ZERO_LAUNCHER_SYSTEM_H
+#define ZERO_LAUNCHER_SYSTEM_H
+
+#include <stddef.h>
+#include <stdint.h>
+#include <time.h>
+
+typedef struct {
+    char ssid[64];
+    int signal;
+    int secure;
+    int in_use;
+} WifiNet;
+
+typedef struct {
+    char mac[20];
+    char name[64];
+    int paired;
+    int connected;
+} BtDev;
+
+typedef struct {
+    int present;
+    int powered;
+    int discoverable;
+    char alias[64];
+    char mac[20];
+} BtInfo;
+
+typedef struct {
+    int present;
+    int pct;
+    int charging;
+    int full;
+    int voltage_mv;
+    int current_ma;
+    int temp_c10;
+    int remain_mah;
+    int full_mah;
+} BatteryInfo;
+
+typedef struct {
+    char sysname[32];
+    char release[96];
+    char hostname[64];
+    char ip[40];
+    int uptime_s;
+} AboutInfo;
+
+typedef struct {
+    int valid;
+    int enabled;
+    int active;
+    int peripheral;
+    int auths;
+} AdbInfo;
+
+extern int g_sim;
+extern void (*sys_present_cb)(void);
+extern void (*sys_drain_input_cb)(void);
+
+void sys_set_root(const char *root);
+const char *sys_root(void);
+const char *sys_home(void);
+long long sys_now_ms(void);
+void sys_reap(void);
+int  sys_read_file(const char *path, char *buf, size_t cap);
+int  sys_read_int_file(const char *path, int def);
+int  sys_write_int_file(const char *path, int val);
+int  sys_write_file(const char *path, const char *data);
+
+/* config */
+extern int cfg_lang;       /* 0 = 中文, 1 = English */
+extern int cfg_font;       /* UI font profile 0..7 */
+extern int cfg_theme;      /* 0 = dark, 1 = light */
+extern int cfg_icon_style; /* 0 = color, 1 = mono, 2 = accent */
+extern int cfg_scale;      /* UI scale percent 100..300 */
+extern int cfg_dark_time;  /* index 0..6 */
+extern int cfg_external_kb;
+extern int cfg_eth_on;
+extern int cfg_sound;     /* key sound effects on/off, default 1 */
+extern int cfg_bt_named_only; /* hide unnamed BT devices (official default 1) */
+void cfg_load(void);
+void cfg_save(void);
+int  cfg_dark_seconds(void);
+
+/* screen */
+int  sys_brightness_get(void);
+int  sys_brightness_set(int pct);
+void sys_backlight_raw(int raw);
+int  sys_backlight_max(void);
+int  sys_saved_brightness_get(void);
+
+/* volume */
+int  sys_volume_get(void);
+int  sys_volume_set(int pct);
+
+/* wifi */
+int  sys_wlan_link_up(void);
+int  sys_wifi_enabled(void);
+int  sys_wifi_set_enabled(int on);
+int  sys_wifi_connected(char *ssid, size_t n);
+int  sys_wifi_scan(WifiNet *nets, int max);
+void sys_wifi_rescan_async(void);
+int  sys_wifi_connect(const char *ssid, const char *pass);
+
+/* ethernet */
+int  sys_eth_info(char lines[][96], int max);
+int  sys_eth_set_enabled(int on);
+
+/* bluetooth */
+int  sys_bt_info(BtInfo *out);
+int  sys_bt_set_powered(int on);
+int  sys_bt_set_alias(const char *alias);
+int  sys_bt_set_discoverable(int on);
+int  sys_bt_scan(BtDev *devs, int max, int paired_only);
+int  sys_bt_connect(const char *mac);
+
+/* gpio leds */
+int  sys_led_get(const char *name);
+void sys_led_set(const char *name, int on);
+
+/* battery */
+BatteryInfo sys_battery(void);
+
+/* time */
+int  sys_ntp_get(void);
+int  sys_ntp_set(int on);
+int  sys_set_time(int year, int mon, int day, int hour, int min);
+void sys_localtime(struct tm *tm);
+int  sys_timezone(char *out, size_t n);
+int  sys_clock_synced(void);
+int  sys_rtc_present(void);
+
+/* info */
+void sys_storage_info(char *used, size_t un, char *total, size_t tn, char *avail, size_t an, char *fs, size_t fn);
+void sys_about_info(AboutInfo *out);
+int  sys_reboot(void);
+int  sys_poweroff(void);
+int  sys_launch(const char *cmd);
+const char *sys_ip_address(void);
+void sys_account_info(char *user, size_t un, char *host, size_t hn);
+int  sys_adb_status(AdbInfo *out);
+int  sys_adb_set(int on);
+
+#endif

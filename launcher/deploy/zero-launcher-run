@@ -1,0 +1,6 @@
+#!/bin/sh
+# tty1 launcher supervisor: never let getty hit its respawn start-limit.
+while :; do
+    /usr/local/bin/zero-launcher
+    sleep 0.5
+done
