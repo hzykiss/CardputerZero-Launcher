@@ -2860,11 +2860,10 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
 
         if (tab) { g_bar_focus = QS_SETTINGS; return 1; }
         if (down && g_app_n > 0 && g_draw_n > 0) {
-            int cur = (g_home_sel >= 0 && g_home_sel < g_car_n) ? g_car_ids[g_home_sel] : 0;
-            int ds = 0;
-            for (int i = 0; i < g_draw_n; i++) if (g_draw_ids[i] == cur) { ds = i; break; }
+            /* Entering the drawer always starts at the first app of page 1. */
             g_drawer_open = 1;
-            g_drawer_sel = ds;
+            g_drawer_anim = 0.0f;
+            g_drawer_sel = 0;
             return 1;
         }
         if (left) { car_move(-1, now); return 1; }

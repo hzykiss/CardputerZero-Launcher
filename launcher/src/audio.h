@@ -3,15 +3,15 @@
 
 /* Uses the Cardputer Zero official launcher audio assets unchanged. */
 enum {
-    SND_SWITCH = 0, /* switch.wav - moving between items */
-    SND_ENTER,      /* enter.wav  - opening / launching / confirm */
+    SND_SWITCH = 0, /* key_back.wav - official switch sound */
+    SND_ENTER,      /* key_back.wav - official enter sound */
     SND_BACK,       /* key_back.wav - back / cancel */
-    SND_KEY_ENTER,  /* key_enter.wav - short key click / text input */
+    SND_KEY_ENTER,  /* key_back.wav - short key click / text input */
     SND_LOCK,       /* lock.mp3 */
     SND_UNLOCK,     /* unlock.mp3 */
     SND_BLOCKED,    /* blocked.mp3 */
     SND_SELECT,     /* select.mp3 */
-    SND_STARTUP,    /* startup.mp3 */
+    SND_STARTUP,    /* Ding2.wav - official startup sound */
     SND_COUNT
 };
 

@@ -70,9 +70,13 @@ typedef struct {
 } AudioState;
 
 static AudioState A = {
+    /* Exact sound slots used by the official Cardputer Zero launcher:
+     * startup -> Ding2.wav, switch/enter/back -> key_back.wav,
+     * lockscreen -> official MP3 cues.  The official APPLaunch binary does
+     * not reference switch.wav/enter.wav/key_enter.wav/startup.mp3. */
     .names = {
-        "switch.wav", "enter.wav", "key_back.wav", "key_enter.wav",
-        "lock.mp3", "unlock.mp3", "blocked.mp3", "select.mp3", "startup.mp3"
+        "key_back.wav", "key_back.wav", "key_back.wav", "key_back.wav",
+        "lock.mp3", "unlock.mp3", "blocked.mp3", "select.mp3", "Ding2.wav"
     },
     .lock = PTHREAD_MUTEX_INITIALIZER,
     .cond = PTHREAD_COND_INITIALIZER,
