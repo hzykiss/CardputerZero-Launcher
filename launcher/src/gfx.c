@@ -450,6 +450,15 @@ void gfx_icon(int icon, float cx, float cy, float S, uint16_t color, uint8_t alp
         gfx_rrect(cx - 0.56f * S, cy - 0.02f * S, 1.12f * S, 0.86f * S, 0.14f * S, color, alpha);
         gfx_arc(cx, cy - 0.04f * S, 0.36f * S, 180, 360, lw * 1.15f, color, alpha);
         break;
+    case IC_HOME: {
+        const float roof[] = { cx - 0.58f * S, cy - 0.02f * S, cx, cy - 0.58f * S, cx + 0.58f * S, cy - 0.02f * S };
+        gfx_polyline(roof, 3, lw * 1.35f, color, alpha);
+        gfx_line(cx - 0.42f * S, cy - 0.04f * S, cx - 0.42f * S, cy + 0.54f * S, lw * 1.15f, color, alpha);
+        gfx_line(cx + 0.42f * S, cy - 0.04f * S, cx + 0.42f * S, cy + 0.54f * S, lw * 1.15f, color, alpha);
+        gfx_line(cx - 0.42f * S, cy + 0.54f * S, cx + 0.42f * S, cy + 0.54f * S, lw * 1.15f, color, alpha);
+        gfx_rrect(cx - 0.12f * S, cy + 0.20f * S, 0.24f * S, 0.34f * S, 0.03f * S, color, alpha);
+        break;
+    }
     case IC_GEAR:
         gfx_circle_stroke(cx, cy, 0.47f * S, lw * 1.9f, color, alpha);
         gfx_circle_stroke(cx, cy, 0.15f * S, lw * 1.1f, color, alpha);

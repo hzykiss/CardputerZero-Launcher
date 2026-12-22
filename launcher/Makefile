@@ -13,7 +13,7 @@ LDLIBS  += -lm -ldl -lpthread
 
 HOST_BIN := build/launcher-host
 DEV_BIN  := build/zero-launcher
-SHOTS    := home lock cats cats_sys screen darktime sound wifi wifilist wifipass bt btlist btscan ext battery datetime timeinfo timeset system storage about device lang font confirm text ethinfo speaker drawer drawer2 bar bar_wifi bar_power bar_clock quick_bright quick_vol quick_wifi quick_bt quick_batt quick_power quick_clock menu dev user userinfo adb confirmtime
+SHOTS    := home lock cats cats_sys screen darktime sound wifi wifilist wifipass bt btlist btscan ext battery datetime timeinfo timeset system storage about device lang font confirm text ethinfo speaker drawer drawer2 bar bar_wifi bar_power bar_clock quick_bright quick_vol quick_wifi quick_bt quick_batt quick_power quick_clock menu dev user userinfo adb confirmtime launcher launcher_off bar_settings bar_edit bar_custom bar_nozero
 
 .PHONY: all host device clean shots
 

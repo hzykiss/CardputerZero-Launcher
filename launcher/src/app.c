@@ -58,9 +58,10 @@ static const CatDef g_cats[] = {
     { IC_INFO,      "用户",       "User"        },
     { IC_CLOCK,     "日期与时间", "Date & Time" },
     { IC_GEAR,      "系统",       "System"      },
+    { IC_HOME,      "启动器设置", "Launcher"    },
 };
 #define CAT_COUNT ((int)(sizeof(g_cats) / sizeof(g_cats[0])))
-enum { CAT_SCREEN = 0, CAT_SOUND, CAT_WIFI, CAT_ETH, CAT_BT, CAT_KB, CAT_EXT, CAT_BAT, CAT_DEV, CAT_USER, CAT_TIME, CAT_SYS };
+enum { CAT_SCREEN = 0, CAT_SOUND, CAT_WIFI, CAT_ETH, CAT_BT, CAT_KB, CAT_EXT, CAT_BAT, CAT_DEV, CAT_USER, CAT_TIME, CAT_SYS, CAT_LAUNCHER };
 
 enum {
     IT_BRIGHT = 1, IT_DARKTIME, IT_FONT, IT_THEME, IT_ICONSTYLE, IT_UISCALE, IT_VOLUME, IT_KEYSOUND,
@@ -70,7 +71,8 @@ enum {
     IT_KB_EXT, IT_EXT5V, IT_GROVE5V, IT_BAT_INFO,
     IT_TIME_INFO, IT_NTP, IT_TIME_MANUAL,
     IT_ADB, IT_ADB_GUIDE, IT_USER_INFO,
-    IT_DEVICE, IT_LANG, IT_STORAGE, IT_ABOUT, IT_REBOOT, IT_SHUTDOWN
+    IT_DEVICE, IT_LANG, IT_STORAGE, IT_ABOUT, IT_REBOOT, IT_SHUTDOWN,
+    IT_TAB_TOPBAR
 };
 
 enum { T_SLIDER, T_TOGGLE, T_CHOICE, T_TEXT, T_ACTION };
@@ -141,6 +143,9 @@ static const ItemDef items_sys[] = {
     { IT_REBOOT,   T_ACTION, "重启",         "Reboot"          },
     { IT_SHUTDOWN, T_ACTION, "关机",         "Shutdown"        },
 };
+static const ItemDef items_launcher[] = {
+    { IT_TAB_TOPBAR, T_TOGGLE, "Tab 进入顶栏", "Tab Opens Top Bar" },
+};
 
 typedef struct { const ItemDef *items; int n; } CatItems;
 static const CatItems g_cat_items[CAT_COUNT] = {
@@ -156,6 +161,7 @@ static const CatItems g_cat_items[CAT_COUNT] = {
     { items_user,   (int)(sizeof(items_user)   / sizeof(items_user[0]))   },
     { items_time,   (int)(sizeof(items_time)   / sizeof(items_time[0]))   },
     { items_sys,    (int)(sizeof(items_sys)    / sizeof(items_sys[0]))    },
+    { items_launcher, (int)(sizeof(items_launcher) / sizeof(items_launcher[0])) },
 };
 
 enum {
@@ -223,12 +229,14 @@ static long long g_car_last = 0;
 
 /* home drawer + top bar quick settings */
 enum { QS_SETTINGS = 1, QS_BRIGHT, QS_VOL, QS_BT, QS_WIFI, QS_BATT, QS_POWER, QS_CLOCK, QS_COUNT };
-static const int g_qs_order[QS_COUNT] = { QS_SETTINGS, QS_BRIGHT, QS_VOL, QS_BT, QS_WIFI, QS_BATT, QS_POWER, QS_CLOCK };
+#define QS_TOTAL (QS_COUNT - 1) /* match CFG_BAR_MAX */
 static int g_drawer_open = 0;
 static int g_drawer_sel = 0;
 static int g_bar_focus = 0;
 static int g_quick_kind = 0;
 static int g_quick_row = 0;
+static int g_bar_edit_open = 0;
+static int g_bar_edit_sel = 0;
 
 /* text input */
 static int g_text_kind = 0;
@@ -1044,6 +1052,13 @@ static void status_refresh_heavy(long long now, int force)
     status_refresh_light();
 }
 
+static int bar_item_visible(int kind)
+{
+    for (int i = 0; i < QS_TOTAL; i++)
+        if (cfg_bar_order[i] == kind) return cfg_bar_on[i] ? 1 : 0;
+    return 0;
+}
+
 static void draw_qs_highlight(float cx, float cy, float r)
 {
     if (!g_bar_focus) return;
@@ -1054,42 +1069,59 @@ static void draw_qs_highlight(float cx, float cy, float r)
 static void draw_status_icons(long long now)
 {
     (void)now;
-    /* battery */
     BatteryInfo *b = &g_s.bat;
     int pct = b->present ? b->pct : 100;
     uint16_t bcol = b->charging ? C_GREEN : (pct <= 15 ? C_RED : (pct <= 30 ? C_ORANGE : C_TEXT));
     char bp[16];
     snprintf(bp, sizeof(bp), "%d%%", pct);
-    int tw = gfx_text_w(bp, 10.5f);
-    int right = 299;
     float S = 7.2f;
-    float bx = (float)right - (float)tw - 3.0f - S * 0.88f;
-    if (g_bar_focus == QS_BATT)
-        draw_qs_highlight(bx + S * 0.25f, 13.5f, 10.2f);
-    if (g_bar_focus == QS_POWER) draw_qs_highlight(311.0f, 13.5f, 6.0f);
-    gfx_icon(IC_POWER, 311.0f, 13.5f, 5.4f, g_bar_focus == QS_POWER ? C_TEXT : C_DIM, 255);
-    draw_text_cy(right, 13.5f, bp, 10.5f, bcol, 255, 2);
-    gfx_icon(IC_BATTERY, bx, 13.5f, S, bcol, 255);
-    /* charge fill */
-    float fillpct = pct / 100.0f;
-    if (fillpct > 0) {
-        gfx_rrect(bx - 0.72f * S, 13.5f - 0.3f * S, 1.28f * S * fillpct, 0.6f * S, 0.5f, bcol, 255);
+    const float item_w = 8.6f, gap = 2.4f;
+    float right_edge = 312.5f;
+    for (int oi = QS_TOTAL - 1; oi >= 0; oi--) {
+        int id = cfg_bar_order[oi];
+        if (!cfg_bar_on[oi] || id == QS_SETTINGS || id == QS_CLOCK) continue;
+        if (id == QS_BATT) {
+            float tw = (float)gfx_text_w(bp, 10.5f);
+            float bx = right_edge - tw - 3.0f - S * 0.88f;
+            if (g_bar_focus == QS_BATT) draw_qs_highlight(bx + S * 0.25f, 13.5f, 10.2f);
+            draw_text_cy((int)lroundf(right_edge), 13.5f, bp, 10.5f, bcol, 255, 2);
+            gfx_icon(IC_BATTERY, bx, 13.5f, S, bcol, 255);
+            float fillpct = pct / 100.0f;
+            if (fillpct > 0)
+                gfx_rrect(bx - 0.72f * S, 13.5f - 0.3f * S, 1.28f * S * fillpct, 0.6f * S, 0.5f, bcol, 255);
+            right_edge -= tw + 3.0f + S * 0.88f + S * 0.5f + gap;
+            continue;
+        }
+        float cx = right_edge - item_w * 0.5f;
+        switch (id) {
+        case QS_BRIGHT:
+            if (g_bar_focus == QS_BRIGHT) draw_qs_highlight(cx, 13.5f, 9.2f);
+            gfx_icon(IC_BRIGHT, cx, 13.5f, 7.0f, C_TEXT, 255);
+            break;
+        case QS_VOL:
+            if (g_bar_focus == QS_VOL) draw_qs_highlight(cx, 13.5f, 9.0f);
+            if (g_s.vol > 0) gfx_icon(IC_SPEAKER, cx, 13.5f, 6.8f, C_TEXT, 255);
+            else gfx_icon(IC_SPEAKER_MUTE, cx, 13.5f, 6.8f, C_DIMMER, 255);
+            break;
+        case QS_BT: {
+            uint16_t btcol = (g_s.bt.present && g_s.bt.powered) ? C_TEXT : C_DIMMER;
+            if (g_bar_focus == QS_BT) draw_qs_highlight(cx, 13.5f, 9.0f);
+            gfx_icon(IC_BLUETOOTH, cx, 13.5f, 7.0f, btcol, 255);
+            break;
+        }
+        case QS_WIFI: {
+            uint16_t wcol = g_s.wifi_en ? C_TEXT : C_DIMMER;
+            if (g_bar_focus == QS_WIFI) draw_qs_highlight(cx, 14.0f, 9.0f);
+            gfx_icon(IC_WIFI, cx, 14.2f, 7.4f, wcol, 255);
+            break;
+        }
+        case QS_POWER:
+            if (g_bar_focus == QS_POWER) draw_qs_highlight(cx, 13.5f, 6.2f);
+            gfx_icon(IC_POWER, cx, 13.5f, 5.4f, C_TEXT, 255);
+            break;
+        }
+        right_edge -= item_w + gap;
     }
-    float wcx = bx - 13.5f;
-    uint16_t wcol = g_s.wifi_en ? (g_s.wlan_up || g_s.wifi_conn ? C_TEXT : C_DIM) : C_DIMMER;
-    if (g_bar_focus == QS_WIFI) draw_qs_highlight(wcx, 14.0f, 9.0f);
-    gfx_icon(IC_WIFI, wcx, 14.2f, 7.4f, wcol, 255);
-    float btcx = wcx - 12.8f;
-    uint16_t btcol = (g_s.bt.present && g_s.bt.powered) ? C_TEXT : C_DIMMER;
-    if (g_bar_focus == QS_BT) draw_qs_highlight(btcx, 13.5f, 9.0f);
-    gfx_icon(IC_BLUETOOTH, btcx, 13.5f, 7.0f, btcol, 255);
-    float volcx = btcx - 12.5f;
-    if (g_bar_focus == QS_VOL) draw_qs_highlight(volcx, 13.5f, 9.0f);
-    if (g_s.vol > 0) gfx_icon(IC_SPEAKER, volcx, 13.5f, 6.8f, C_DIM, 255);
-    else gfx_icon(IC_SPEAKER_MUTE, volcx, 13.5f, 6.8f, C_DIMMER, 255);
-    float brcx = volcx - 13.0f;
-    if (g_bar_focus == QS_BRIGHT) draw_qs_highlight(brcx, 13.5f, 9.2f);
-    gfx_icon(IC_BRIGHT, brcx, 13.5f, 7.0f, C_DIM, 255);
 }
 
 static void draw_topbar(const char *title, long long now)
@@ -1098,26 +1130,31 @@ static void draw_topbar(const char *title, long long now)
     gfx_rrect_stroke(4.5f, 3.5f, 311.0f, 20.0f, 9.5f, 1.0f, C_BAR_EDGE, 170);
     int tx = 13;
     const float tcy = 13.5f;
-    if (g_bar_focus == QS_SETTINGS) {
-        gfx_rrect(5.5f, 4.5f, 32.5f, 18.0f, 7.0f, C_HL, 255);
-        gfx_rrect_stroke(5.5f, 4.5f, 32.5f, 18.0f, 7.0f, 1.0f, C_ACCENT, 235);
+    if (bar_item_visible(QS_SETTINGS)) {
+        if (g_bar_focus == QS_SETTINGS) {
+            gfx_rrect(5.5f, 4.5f, 32.5f, 18.0f, 7.0f, C_HL, 255);
+            gfx_rrect_stroke(5.5f, 4.5f, 32.5f, 18.0f, 7.0f, 1.0f, C_ACCENT, 235);
+        }
+        draw_text_cy(tx, tcy, "ZERO", 12.2f, C_YELLOW, 255, 0);
+        tx += gfx_text_w("ZERO", 12.2f);
+        if (title && *title) {
+            draw_text_cy(tx, tcy, " / ", 12.0f, C_DIMMER, 255, 0);
+            tx += gfx_text_w(" / ", 12.0f);
+            int maxw = 147 - tx;
+            if (maxw < 24) maxw = 24;
+            draw_text_fit_cy(tx, tcy, title, 12.0f, (float)maxw, C_DIM, 255, 0);
+        }
+    } else if (title && *title) {
+        draw_text_fit_cy(tx, tcy, title, 12.0f, 136.0f, C_DIM, 255, 0);
     }
-    draw_text_cy(tx, tcy, "ZERO", 12.2f, C_YELLOW, 255, 0);
-    tx += gfx_text_w("ZERO", 12.2f);
-    if (title && *title) {
-        draw_text_cy(tx, tcy, " / ", 12.0f, C_DIMMER, 255, 0);
-        tx += gfx_text_w(" / ", 12.0f);
-        int maxw = 147 - tx;
-        if (maxw < 24) maxw = 24;
-        draw_text_fit_cy(tx, tcy, title, 12.0f, (float)maxw, C_DIM, 255, 0);
+    if (bar_item_visible(QS_CLOCK)) {
+        if (g_bar_focus == QS_CLOCK) draw_qs_highlight(165.0f, 13.5f, 26.0f);
+        struct tm tm;
+        sys_localtime(&tm);
+        char clk[16];
+        snprintf(clk, sizeof(clk), "%02d:%02d", tm.tm_hour, tm.tm_min);
+        draw_text_cy(165, tcy, clk, 14.5f, C_TEXT, 255, 1);
     }
-    /* clock */
-    if (g_bar_focus == QS_CLOCK) draw_qs_highlight(165.0f, 13.5f, 26.0f);
-    struct tm tm;
-    sys_localtime(&tm);
-    char clk[16];
-    snprintf(clk, sizeof(clk), "%02d:%02d", tm.tm_hour, tm.tm_min);
-    draw_text_cy(165, tcy, clk, 14.5f, C_TEXT, 255, 1);
     draw_status_icons(now);
 }
 
@@ -1141,7 +1178,7 @@ static void car_eval(long long now)
     while (dt > 0.0001f && guard++ < 8) {
         float step = dt > 0.008f ? 0.008f : dt;
         dt -= step;
-        float acc = 150.0f * (target - g_car_pos) - 10.5f * g_car_vel;
+        float acc = 150.0f * (target - g_car_pos) - 11.8f * g_car_vel;
         g_car_vel += acc * step;
         g_car_pos += g_car_vel * step;
     }
@@ -1157,7 +1194,7 @@ static void car_move(int dir, long long now)
     if (g_car_n <= 1) return;
     car_eval(now);
     g_home_target += dir;
-    g_car_vel += (float)dir * 5.2f;
+    g_car_vel += (float)dir * 4.8f;
     g_car_t0 = now;
     g_car_last = now;
     g_car_anim = 1;
@@ -1183,6 +1220,8 @@ static void home_overlay_reset(void)
     g_drawer_anim = 0.0f;
     g_app_menu_open = 0;
     g_app_menu_app = -1;
+    g_bar_edit_open = 0;
+    g_bar_edit_sel = 0;
     g_pending_enter = 0;
     g_pending_enter_consumed = 0;
     g_held_key = 0;
@@ -1191,15 +1230,18 @@ static void home_overlay_reset(void)
 
 static int qs_index(int kind)
 {
-    for (int i = 0; i < QS_COUNT; i++) if (g_qs_order[i] == kind) return i;
+    for (int i = 0; i < QS_TOTAL; i++) if (cfg_bar_order[i] == kind) return i;
     return 0;
 }
 
 static int qs_cycle(int kind, int dir)
 {
     int idx = qs_index(kind);
-    idx = (idx + dir + QS_COUNT) % QS_COUNT;
-    return g_qs_order[idx];
+    for (int step = 0; step < QS_TOTAL; step++) {
+        idx = (idx + dir + QS_TOTAL) % QS_TOTAL;
+        if (cfg_bar_on[idx]) return cfg_bar_order[idx];
+    }
+    return kind;
 }
 
 static const char *qs_name(int kind)
@@ -1452,6 +1494,61 @@ static void draw_qs_clock(long long now)
     draw_text_fit_cy(160, 121.0f, g_s.tz[0] ? g_s.tz : "Asia/Shanghai", 9.0f, 224.0f, C_DIMMER, 255, 1);
 }
 
+static void bar_edit_move(int dir)
+{
+    int i = g_bar_edit_sel;
+    int j = i + dir;
+    if (i < 0 || i >= QS_TOTAL || j < 0 || j >= QS_TOTAL) { audio_play(SND_BLOCKED); return; }
+    int a = cfg_bar_order[i], b = cfg_bar_order[j];
+    if (a == QS_SETTINGS || a == QS_CLOCK || b == QS_SETTINGS || b == QS_CLOCK) {
+        audio_play(SND_BLOCKED);
+        return;
+    }
+    cfg_bar_order[i] = b;
+    cfg_bar_order[j] = a;
+    int t = cfg_bar_on[i]; cfg_bar_on[i] = cfg_bar_on[j]; cfg_bar_on[j] = t;
+    g_bar_edit_sel = j;
+    cfg_save();
+}
+
+static void draw_bar_edit(void)
+{
+    gfx_blend_rect_rgb(0, 0, FB_W, FB_H, RGB565(2, 5, 11), 192);
+    const float x = 22.0f, y = 4.0f, w = 276.0f, h = 162.0f;
+    gfx_rrect(x, y, w, h, 12.0f, C_CARD, 255);
+    gfx_rrect_stroke(x + 0.5f, y + 0.5f, w - 1.0f, h - 1.0f, 11.5f, 1.2f, C_ACCENT, 200);
+    draw_text_fit_cy(x + 16.0f, 15.5f, L("顶栏图标与顺序", "Top Bar Icons & Order"), 13.0f, w - 32.0f, C_TEXT, 255, 0);
+    draw_text_fit_cy(x + 16.0f, 28.5f, L("选择、显示隐藏与调整位置", "Select, show/hide and reorder"), 9.4f, w - 32.0f, C_DIM, 255, 0);
+    gfx_line(x + 12.0f, 36.0f, x + w - 12.0f, 36.0f, 1.0f, C_CARD_EDGE, 180);
+    const float rh = 13.2f;
+    for (int i = 0; i < QS_TOTAL; i++) {
+        int id = cfg_bar_order[i];
+        int on = cfg_bar_on[i] ? 1 : 0;
+        int sel = (i == g_bar_edit_sel);
+        float ry = 38.0f + i * rh;
+        float cy = ry + rh * 0.5f;
+        if (sel) {
+            gfx_rrect(x + 7.0f, ry, w - 14.0f, rh - 0.6f, 4.2f, C_HL, 255);
+            gfx_rrect(x + 9.0f, cy - 4.2f, 2.2f, 8.4f, 1.1f, C_ACCENT, 255);
+        }
+        float bx = x + 15.0f, by = cy - 4.5f;
+        uint16_t box = on ? C_ACCENT : C_DIMMER;
+        gfx_rrect_stroke(bx, by, 9.0f, 9.0f, 2.4f, 1.2f, box, 255);
+        if (on) gfx_rrect(bx + 2.3f, by + 2.3f, 4.4f, 4.4f, 1.2f, box, 255);
+        const char *nm = qs_name(id);
+        uint16_t lcol = on ? (sel ? C_TEXT : C_DIM) : C_DIMMER;
+        draw_text_fit_cy((int)(x + 29.0f), cy, nm, 11.2f, 138.0f, lcol, 255, 0);
+        int lw = gfx_text_w(nm, 11.2f);
+        if ((id == QS_SETTINGS || id == QS_CLOCK) && x + 29.0f + lw + 5.0f < x + w - 50.0f)
+            draw_text_cy((int)(x + 29.0f + lw + 5.0f), cy, L("固定", "Fixed"), 8.4f, C_DIMMER, 255, 0);
+        draw_text_cy((int)(x + w - 14.0f), cy, on ? L("显示", "Shown") : L("隐藏", "Hidden"), 9.2f,
+                     on ? C_ACCENT : C_DIMMER, 255, 2);
+    }
+    draw_text_fit_cy(x + w * 0.5f, 154.0f,
+                     L("↑↓ 选择 · Enter 显隐 · ←→ 移动 · Esc 完成", "↑↓ Select · Enter Show/Hide · ←→ Move · Esc Done"),
+                     8.8f, w - 26.0f, C_DIM, 255, 1);
+}
+
 static void draw_app_icon(const GfxImage *im, float x, float y, float w, float h, uint8_t alpha)
 {
     if (!im) return;
@@ -1612,28 +1709,31 @@ static void render_home(long long now)
             }
     const float base_cy = 72.0f;
     const float spacing = 56.0f;
+    const int bar_mode = (g_bar_focus != 0);
     for (int k = 0; k < on; k++) {
         int i = order[k];
         float d = dist[k];
         float ad = fabsf(d);
         /* RGSP-style rail: selected item lifts and enlarges while the
-         * neighbours shrink and stay fully readable; at least 5 slots fit. */
+         * neighbours shrink and stay fully readable; at least 5 slots fit.
+         * While focus is in the top bar no carousel app is selected/raised. */
         float sel_prox = 1.0f - fminf(1.0f, ad * 1.05f);
         if (sel_prox < 0.0f) sel_prox = 0.0f;
-        float lift = 13.0f * sel_prox;
-        float scale = (ad < 0.02f) ? 1.12f : (1.0f - fminf(ad, 1.7f) * 0.085f);
+        float lift = bar_mode ? 0.0f : 13.0f * sel_prox;
+        float scale = bar_mode ? 1.0f
+                    : ((ad < 0.02f) ? 1.12f : (1.0f - fminf(ad, 1.7f) * 0.085f));
         float size = 54.0f * scale;
         float half = size * 0.5f;
         float cx = 160.0f + d * spacing;
         float cy = base_cy - lift;
         float rad = size * 0.27f;
         uint8_t alpha = (uint8_t)(255.0f * (1.0f - 0.11f * fminf(ad, 2.0f)));
-        int selected = (ad < 0.45f);
+        int selected = (!bar_mode && ad < 0.45f);
         if (selected) {
             /* soft drop shadow below the lifted tile */
             gfx_rrect(cx - half + 5.0f, cy + half - 1.0f, size - 10.0f, 11.0f, 5.5f, RGB565(2, 5, 11), 120);
         }
-        if (ad < 0.72f) {
+        if (!bar_mode && ad < 0.72f) {
             float gl = 1.0f - ad / 0.72f;
             for (int g = 0; g < 3; g++) {
                 float ex = 1.4f + g * 1.8f;
@@ -1659,7 +1759,7 @@ static void render_home(long long now)
         if (a->fav && selected) draw_text_cy((int)(cx + half - 8.0f), cy - half + 8.0f, "★", 7.0f, C_YELLOW, alpha, 0);
     }
     /* label */
-    if (n > 0) {
+    if (n > 0 && !bar_mode) {
         const AppEntry *selapp = &g_apps[g_car_ids[g_home_sel]];
         const char *nm = app_display_name(selapp);
         char lbuf[128];
@@ -1673,13 +1773,14 @@ static void render_home(long long now)
         float start = 160.0f - (n - 1) * sp * 0.5f;
         for (int i = 0; i < n; i++) {
             float x = start + i * sp;
-            if (i == g_home_sel) {
+            if (!bar_mode && i == g_home_sel) {
                 gfx_rrect(x - 5.5f, 131.8f, 11.0f, 4.4f, 2.2f, C_YELLOW, 255);
             } else {
                 gfx_circle(x, 134.0f, 1.6f, RGB565(58, 74, 100), 255);
             }
         }
     }
+    if (g_bar_edit_open) { draw_bar_edit(); return; }
     if (g_app_menu_open) { draw_app_menu(now); return; }
     if (g_bar_focus) {
         Hint lh[] = { { IC_ARROW_LEFT, "", "" }, { IC_ARROW_RIGHT, "", L("选择", "Select") } };
@@ -1688,7 +1789,7 @@ static void render_home(long long now)
     } else {
         Hint lh[] = { { IC_ARROW_LEFT, "", "" }, { IC_ARROW_RIGHT, "", L("选择", "Select") },
                       { IC_ARROW_DOWN, "", L("抽屉", "Drawer") } };
-        Hint rh[] = { { 0, "Enter", L("打开", "Open") }, { 0, "Tab", L("顶栏", "Top Bar") } };
+        Hint rh[] = { { 0, "Enter", L("打开", "Open") }, { 0, cfg_tab_bar ? "Tab" : "Up", L("顶栏", "Top Bar") } };
         draw_bottom(lh, 3, rh, 2);
     }
 }
@@ -1700,6 +1801,7 @@ static int item_is_toggle(int id)
     case IT_WIFI_EN: case IT_ETH_EN: case IT_BT_POWER: case IT_BT_DISC:
     case IT_BT_NAMED: case IT_ADB:
     case IT_KB_EXT: case IT_EXT5V: case IT_GROVE5V: case IT_NTP: case IT_KEYSOUND:
+    case IT_TAB_TOPBAR:
         return 1;
     default: return 0;
     }
@@ -1719,6 +1821,7 @@ static int item_toggle_get(int id)
     case IT_GROVE5V: return g_s.grove5v;
     case IT_NTP: return g_s.ntp;
     case IT_KEYSOUND: return cfg_sound;
+    case IT_TAB_TOPBAR: return cfg_tab_bar;
     }
     return 0;
 }
@@ -1751,6 +1854,10 @@ static void item_toggle_set(int id, int on, long long now)
         cfg_save();
         audio_set_enabled(cfg_sound);
         if (cfg_sound) audio_play(SND_SELECT);
+        break;
+    case IT_TAB_TOPBAR:
+        cfg_tab_bar = on ? 1 : 0;
+        cfg_save();
         break;
     case IT_BT_DISC: {
         sys_bt_set_discoverable(on);
@@ -2688,6 +2795,7 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
     int esc = (code == 1);
     int back = (code == 14);
     int tab = (code == 15);
+    int sym = (code == 127); /* KEY_COMPOSE: physical SYM key */
 
     /* Official launcher cues: switch.wav for movement, enter.wav for
        opening/confirming, key_back.wav for back/cancel. */
@@ -2699,6 +2807,39 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
 
     switch (p->kind) {
     case PAGE_HOME:
+        if (g_bar_edit_open) {
+            if (up) { g_bar_edit_sel = (g_bar_edit_sel + QS_TOTAL - 1) % QS_TOTAL; return 1; }
+            if (down) { g_bar_edit_sel = (g_bar_edit_sel + 1) % QS_TOTAL; return 1; }
+            if (left) { bar_edit_move(-1); return 1; }
+            if (right) { bar_edit_move(1); return 1; }
+            if (enter && press == 1) {
+                int id = cfg_bar_order[g_bar_edit_sel];
+                if (id == QS_SETTINGS || id == QS_CLOCK) {
+                    audio_play(SND_BLOCKED);
+                } else {
+                    cfg_bar_on[g_bar_edit_sel] = !cfg_bar_on[g_bar_edit_sel];
+                    cfg_save();
+                }
+                return 1;
+            }
+            if (esc || back || tab || sym) {
+                if (press == 1) {
+                    if (sym) audio_play(SND_BACK);
+                    g_bar_edit_open = 0;
+                    g_bar_focus = 0;
+                    cfg_save();
+                }
+                return 1;
+            }
+            return 1;
+        }
+        if (sym && press == 1 && !g_quick_closing && !g_app_menu_open && !g_drawer_open && !g_quick_kind) {
+            g_bar_focus = 0;
+            g_bar_edit_open = 1;
+            g_bar_edit_sel = 0;
+            audio_play(SND_SELECT);
+            return 1;
+        }
         if (g_quick_closing) {
             if (g_quick_anim <= 0.0f) { g_quick_kind = 0; g_quick_closing = 0; }
             return 1;
@@ -2733,7 +2874,7 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
                 }
             }
             if (esc || back) { g_drawer_open = 0; return 1; }
-            if (tab) { g_drawer_open = 0; g_bar_focus = QS_SETTINGS; return 1; }
+            if (tab) { g_drawer_open = 0; if (cfg_tab_bar) g_bar_focus = QS_SETTINGS; return 1; }
             return 1;
         }
 
@@ -2858,7 +2999,8 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
             return 1;
         }
 
-        if (tab) { g_bar_focus = QS_SETTINGS; return 1; }
+        if (tab) { if (cfg_tab_bar) g_bar_focus = QS_SETTINGS; return 1; }
+        if (up && !cfg_tab_bar) { g_bar_focus = QS_SETTINGS; return 1; }
         if (down && g_app_n > 0 && g_draw_n > 0) {
             /* Entering the drawer always starts at the first app of page 1. */
             g_drawer_open = 1;
@@ -2880,16 +3022,36 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
         return 0;
 
     case PAGE_CATS:
-        if (up && p->sel > 0) { p->sel--; if (p->sel < p->top) p->top = p->sel; return 1; }
-        if (down && p->sel < CAT_COUNT - 1) { p->sel++; if (p->sel >= p->top + UI_ROWS) p->top = p->sel - UI_ROWS + 1; return 1; }
+        if (up) {
+            if (p->sel > 0) p->sel--;
+            else { p->sel = CAT_COUNT - 1; p->top = CAT_COUNT > UI_ROWS ? CAT_COUNT - UI_ROWS : 0; }
+            if (p->sel < p->top) p->top = p->sel;
+            return 1;
+        }
+        if (down) {
+            if (p->sel < CAT_COUNT - 1) p->sel++;
+            else { p->sel = 0; p->top = 0; }
+            if (p->sel >= p->top + UI_ROWS) p->top = p->sel - UI_ROWS + 1;
+            return 1;
+        }
         if (enter) { open_items(p->sel, now); return 1; }
         if (esc || back) { pop_page(); return 1; }
         return 0;
 
     case PAGE_ITEMS: {
         int cnt = g_cat_items[p->cat].n;
-        if (up && p->sel > 0) { p->sel--; if (p->sel < p->top) p->top = p->sel; return 1; }
-        if (down && p->sel < cnt - 1) { p->sel++; if (p->sel >= p->top + UI_ROWS) p->top = p->sel - UI_ROWS + 1; return 1; }
+        if (up) {
+            if (p->sel > 0) p->sel--;
+            else { p->sel = cnt > 0 ? cnt - 1 : 0; p->top = cnt > UI_ROWS ? cnt - UI_ROWS : 0; }
+            if (p->sel < p->top) p->top = p->sel;
+            return 1;
+        }
+        if (down) {
+            if (p->sel < cnt - 1) p->sel++;
+            else { p->sel = 0; p->top = 0; }
+            if (p->sel >= p->top + UI_ROWS) p->top = p->sel - UI_ROWS + 1;
+            return 1;
+        }
         if (left) { if (p->sel < cnt) item_adjust(p, -1, now); return 1; }
         if (right) { if (p->sel < cnt) item_adjust(p, +1, now); return 1; }
         if (enter) { if (p->sel < cnt) item_enter(p, now); return 1; }
@@ -2904,8 +3066,18 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
     case PAGE_CHOICE: {
         const ItemDef *it = &g_cat_items[p->cat].items[p->item_idx];
         int cnt = item_choice_count(it->id);
-        if (up && p->sel > 0) { p->sel--; if (p->sel < p->top) p->top = p->sel; return 1; }
-        if (down && p->sel < cnt - 1) { p->sel++; if (p->sel >= p->top + UI_ROWS) p->top = p->sel - UI_ROWS + 1; return 1; }
+        if (up) {
+            if (p->sel > 0) p->sel--;
+            else { p->sel = cnt > 0 ? cnt - 1 : 0; p->top = cnt > UI_ROWS ? cnt - UI_ROWS : 0; }
+            if (p->sel < p->top) p->top = p->sel;
+            return 1;
+        }
+        if (down) {
+            if (p->sel < cnt - 1) p->sel++;
+            else { p->sel = 0; p->top = 0; }
+            if (p->sel >= p->top + UI_ROWS) p->top = p->sel - UI_ROWS + 1;
+            return 1;
+        }
         if (enter) {
             item_choice_set(it->id, p->sel, now);
             pop_page();
@@ -2926,11 +3098,20 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
             if (esc || back) { pop_page(); return 1; }
             return 0;
         }
-        if (up && g_wifi_sel > 0) {
-            g_wifi_sel--; if (g_wifi_sel < g_wifi_top) g_wifi_top = g_wifi_sel; return 1;
-        }
-        if (down && g_wifi_sel < g_wifi_n - 1) {
-            g_wifi_sel++; if (g_wifi_sel >= g_wifi_top + UI_ROWS) g_wifi_top = g_wifi_sel - UI_ROWS + 1; return 1;
+        if (g_wifi_n > 0) {
+            if (g_wifi_sel < 0) g_wifi_sel = 0;
+            if (up) {
+                if (g_wifi_sel > 0) g_wifi_sel--;
+                else { g_wifi_sel = g_wifi_n - 1; g_wifi_top = g_wifi_n > UI_ROWS ? g_wifi_n - UI_ROWS : 0; }
+                if (g_wifi_sel < g_wifi_top) g_wifi_top = g_wifi_sel;
+                return 1;
+            }
+            if (down) {
+                if (g_wifi_sel < g_wifi_n - 1) g_wifi_sel++;
+                else { g_wifi_sel = 0; g_wifi_top = 0; }
+                if (g_wifi_sel >= g_wifi_top + UI_ROWS) g_wifi_top = g_wifi_sel - UI_ROWS + 1;
+                return 1;
+            }
         }
         if (enter && g_wifi_sel >= 0 && g_wifi_sel < g_wifi_n) {
             WifiNet *w = &g_wifi[g_wifi_sel];
@@ -2950,19 +3131,28 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
         return 0;
 
     case PAGE_BT:
-        if (up && g_bt_sel > 0) {
-            g_bt_sel--; if (g_bt_sel < g_bt_top) g_bt_top = g_bt_sel; return 1;
-        }
-        if (down && g_bt_sel < g_bt_n - 1) {
-            g_bt_sel++; if (g_bt_sel >= g_bt_top + UI_ROWS) g_bt_top = g_bt_sel - UI_ROWS + 1; return 1;
+        if (g_bt_n > 0) {
+            if (g_bt_sel < 0) g_bt_sel = 0;
+            if (up) {
+                if (g_bt_sel > 0) g_bt_sel--;
+                else { g_bt_sel = g_bt_n - 1; g_bt_top = g_bt_n > UI_ROWS ? g_bt_n - UI_ROWS : 0; }
+                if (g_bt_sel < g_bt_top) g_bt_top = g_bt_sel;
+                return 1;
+            }
+            if (down) {
+                if (g_bt_sel < g_bt_n - 1) g_bt_sel++;
+                else { g_bt_sel = 0; g_bt_top = 0; }
+                if (g_bt_sel >= g_bt_top + UI_ROWS) g_bt_top = g_bt_sel - UI_ROWS + 1;
+                return 1;
+            }
         }
         if (enter) { do_bt_connect(g_bt_sel, now); return 1; }
         if (esc || back) { pop_page(); return 1; }
         return 0;
 
     case PAGE_TIMESET:
-        if (up && g_ts_field > 0) { g_ts_field--; return 1; }
-        if (down && g_ts_field < 4) { g_ts_field++; return 1; }
+        if (up) { g_ts_field = g_ts_field > 0 ? g_ts_field - 1 : 4; return 1; }
+        if (down) { g_ts_field = g_ts_field < 4 ? g_ts_field + 1 : 0; return 1; }
         if (left || right) {
             int dir = right ? 1 : -1;
             int v = g_ts_vals[g_ts_field];
@@ -3972,6 +4162,19 @@ int app_sim_screen(const char *name)
     if (!strcmp(name, "drawer2")) { g_drawer_open = 1; g_drawer_anim = 1.0f; g_drawer_sel = g_draw_n > 12 ? 12 : (g_draw_n > 0 ? g_draw_n - 1 : 0); return 1; }
     if (!strcmp(name, "bar")) { g_bar_focus = QS_BRIGHT; return 1; }
     if (!strcmp(name, "bar_settings")) { g_bar_focus = QS_SETTINGS; return 1; }
+    if (!strcmp(name, "bar_edit")) { g_bar_edit_open = 1; g_bar_edit_sel = 1; return 1; }
+    if (!strcmp(name, "bar_custom")) {
+        int ord[8] = { QS_WIFI, QS_BRIGHT, QS_VOL, QS_BATT, QS_POWER, QS_BT, QS_SETTINGS, QS_CLOCK };
+        int on[8] = { 1, 1, 1, 1, 0, 0, 1, 0 };
+        for (int i = 0; i < 8; i++) { cfg_bar_order[i] = ord[i]; cfg_bar_on[i] = on[i]; }
+        g_bar_focus = QS_WIFI;
+        return 1;
+    }
+    if (!strcmp(name, "bar_nozero")) {
+        cfg_bar_on[0] = 0; cfg_bar_on[7] = 0;
+        g_bar_focus = QS_BRIGHT;
+        return 1;
+    }
     if (!strcmp(name, "bar_wifi")) { g_bar_focus = QS_WIFI; return 1; }
     if (!strcmp(name, "bar_power")) { g_bar_focus = QS_POWER; return 1; }
     if (!strcmp(name, "bar_clock")) { g_bar_focus = QS_CLOCK; return 1; }
@@ -4058,5 +4261,7 @@ int app_sim_screen(const char *name)
     }
     if (!strcmp(name, "ethinfo")) { open_info(INFO_ETH, now); return 1; }
     if (!strcmp(name, "speaker")) { Page p = {0}; p.kind = PAGE_ITEMS; p.cat = CAT_ETH; p.sel = 0; push_page(&p); return 1; }
+    if (!strcmp(name, "launcher")) { Page p = {0}; p.kind = PAGE_ITEMS; p.cat = CAT_LAUNCHER; p.sel = 0; push_page(&p); return 1; }
+    if (!strcmp(name, "launcher_off")) { cfg_tab_bar = 0; Page p = {0}; p.kind = PAGE_ITEMS; p.cat = CAT_LAUNCHER; p.sel = 0; push_page(&p); return 1; }
     return 0;
 }

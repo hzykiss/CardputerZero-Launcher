@@ -74,6 +74,16 @@ int sys_read_file(const char *path, char *buf, size_t cap)
 
 int sys_write_file(const char *path, const char *data)
 {
+    char dir[512];
+    snprintf(dir, sizeof(dir), "%s", path);
+    char *slash = strrchr(dir, '/');
+    if (slash && slash != dir) {
+        *slash = 0;
+        for (char *p = dir + 1; *p; p++) {
+            if (*p == '/') { *p = 0; mkdir(dir, 0755); *p = '/'; }
+        }
+        mkdir(dir, 0755);
+    }
     FILE *f = fopen(path, "wb");
     if (!f) return -1;
     size_t n = data ? strlen(data) : 0;
@@ -187,6 +197,10 @@ int cfg_external_kb = 0;
 int cfg_eth_on = 0;
 int cfg_sound = 1;
 int cfg_bt_named_only = 1;
+int cfg_tab_bar = 1; /* home Tab focuses top bar; off => Up focuses top bar */
+/* Values match QS_* in app.c: settings,bright,vol,bt,wifi,batt,power,clock. */
+int cfg_bar_order[CFG_BAR_MAX] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+int cfg_bar_on[CFG_BAR_MAX] = { 1, 1, 1, 1, 1, 1, 1, 1 };
 
 static const int g_dark_secs[] = { 0, 10, 30, 60, 120, 180, 300 };
 
@@ -198,6 +212,8 @@ int cfg_dark_seconds(void)
 
 void cfg_load(void)
 {
+    static const int bar_def[CFG_BAR_MAX] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+    for (int i = 0; i < CFG_BAR_MAX; i++) { cfg_bar_order[i] = bar_def[i]; cfg_bar_on[i] = 1; }
     const char *e = getenv("ZERO_LAUNCHER_LANG");
     if (e && (strcmp(e, "en") == 0 || strcmp(e, "EN") == 0)) cfg_lang = 1;
     if (!g_cfg_path[0]) {
@@ -223,7 +239,41 @@ void cfg_load(void)
         else if (strcmp(k, "eth") == 0) cfg_eth_on = atoi(v) ? 1 : 0;
         else if (strcmp(k, "sound") == 0) cfg_sound = atoi(v) ? 1 : 0;
         else if (strcmp(k, "bt_named_only") == 0) cfg_bt_named_only = atoi(v) ? 1 : 0;
+        else if (strcmp(k, "tab_bar") == 0) cfg_tab_bar = atoi(v) ? 1 : 0;
+        else if (strcmp(k, "bar_order") == 0) {
+            int vals[CFG_BAR_MAX], n = 0, ok = 1, seen[CFG_BAR_MAX + 1] = {0};
+            const char *p = v;
+            while (*p && n < CFG_BAR_MAX) {
+                while (*p == ' ' || *p == ',') p++;
+                if (!*p) break;
+                char *end = NULL;
+                long x = strtol(p, &end, 10);
+                if (end == p || x < 1 || x > CFG_BAR_MAX || seen[x]) { ok = 0; break; }
+                seen[x] = 1; vals[n++] = (int)x; p = end;
+            }
+            while (*p == ' ' || *p == ',') p++;
+            if (ok && *p == 0) {
+                for (int x = 1; x <= CFG_BAR_MAX; x++)
+                    if (!seen[x] && n < CFG_BAR_MAX) vals[n++] = x;
+                if (n == CFG_BAR_MAX) for (int i = 0; i < CFG_BAR_MAX; i++) cfg_bar_order[i] = vals[i];
+            }
+        } else if (strcmp(k, "bar_on") == 0) {
+            int vals[CFG_BAR_MAX], n = 0, ok = 1;
+            const char *p = v;
+            while (*p && n < CFG_BAR_MAX) {
+                while (*p == ' ' || *p == ',') p++;
+                if (!*p) break;
+                if (*p != '0' && *p != '1') { ok = 0; break; }
+                vals[n++] = *p++ - '0';
+            }
+            while (*p == ' ' || *p == ',') p++;
+            if (ok && *p == 0 && n == CFG_BAR_MAX)
+                for (int i = 0; i < CFG_BAR_MAX; i++) cfg_bar_on[i] = vals[i];
+        }
     }
+    /* Settings (ZERO) and Clock/Calendar are fixed and always visible. */
+    for (int i = 0; i < CFG_BAR_MAX; i++)
+        if (cfg_bar_order[i] == 1 || cfg_bar_order[i] == 8) cfg_bar_on[i] = 1;
 }
 
 void cfg_save(void)
@@ -241,8 +291,12 @@ void cfg_save(void)
     }
     FILE *f = fopen(g_cfg_path, "w");
     if (!f) return;
-    fprintf(f, "lang=%d\nfont=%d\ntheme=%d\nicon_style=%d\nscale=%d\ndark_time=%d\nexternal_kb=%d\neth=%d\nsound=%d\nbt_named_only=%d\n",
-            cfg_lang, cfg_font, cfg_theme, cfg_icon_style, cfg_scale, cfg_dark_time, cfg_external_kb, cfg_eth_on, cfg_sound, cfg_bt_named_only);
+    fprintf(f, "lang=%d\nfont=%d\ntheme=%d\nicon_style=%d\nscale=%d\ndark_time=%d\nexternal_kb=%d\neth=%d\nsound=%d\nbt_named_only=%d\ntab_bar=%d\nbar_order=",
+            cfg_lang, cfg_font, cfg_theme, cfg_icon_style, cfg_scale, cfg_dark_time, cfg_external_kb, cfg_eth_on, cfg_sound, cfg_bt_named_only, cfg_tab_bar);
+    for (int i = 0; i < CFG_BAR_MAX; i++) fprintf(f, "%s%d", i ? "," : "", cfg_bar_order[i]);
+    fprintf(f, "\nbar_on=");
+    for (int i = 0; i < CFG_BAR_MAX; i++) fprintf(f, "%s%d", i ? "," : "", cfg_bar_on[i] ? 1 : 0);
+    fprintf(f, "\n");
     fclose(f);
 }
 

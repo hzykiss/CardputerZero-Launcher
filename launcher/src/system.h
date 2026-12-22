@@ -80,6 +80,11 @@ extern int cfg_external_kb;
 extern int cfg_eth_on;
 extern int cfg_sound;     /* key sound effects on/off, default 1 */
 extern int cfg_bt_named_only; /* hide unnamed BT devices (official default 1) */
+extern int cfg_tab_bar; /* home Tab enters top bar (0: Up enters top bar) */
+#define CFG_BAR_MAX 8
+/* Top-bar quick icons (1..8): screen order left->right and visibility. */
+extern int cfg_bar_order[CFG_BAR_MAX];
+extern int cfg_bar_on[CFG_BAR_MAX];
 void cfg_load(void);
 void cfg_save(void);
 int  cfg_dark_seconds(void);
