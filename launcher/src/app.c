@@ -3,6 +3,7 @@
 #include "system.h"
 #include "lunar.h"
 #include "audio.h"
+#include "term.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -26,6 +27,7 @@ typedef struct {
     char file[64];
     int order;
     int is_settings;
+    int term_mode; /* 0 external command, 1 CLI bash, 2 Python */
     GfxImage *big;
     GfxImage *small;
 } AppEntry;
@@ -164,7 +166,7 @@ static const CatItems g_cat_items[CAT_COUNT] = {
 
 enum {
     PAGE_HOME = 0, PAGE_CATS, PAGE_ITEMS, PAGE_CHOICE, PAGE_TEXT,
-    PAGE_INFO, PAGE_WIFI, PAGE_BT, PAGE_TIMESET, PAGE_CONFIRM
+    PAGE_INFO, PAGE_WIFI, PAGE_BT, PAGE_TIMESET, PAGE_CONFIRM, PAGE_TERM
 };
 enum { INFO_BATTERY = 1, INFO_ETH, INFO_TIME, INFO_STORAGE, INFO_ABOUT, INFO_DEVICE, INFO_USER, INFO_ADB };
 enum { TXT_BT_ALIAS = 1, TXT_WIFI_PASS, TXT_HIDDEN_SSID, TXT_HIDDEN_PASS };
@@ -257,6 +259,14 @@ static int g_bt_connected_idx = -1;
 static int g_ts_field = 0;
 static int g_ts_vals[5];
 static AdbInfo g_adb;
+
+/* embedded terminal (CLI / Python) */
+static Terminal g_term;
+static int g_term_mode = 0;
+static int g_term_exited = 0;
+static long long g_term_esc_t0 = 0;
+static long long g_term_blink_t = 0;
+static int g_term_cursor_on = 1;
 
 /* info lines */
 static char g_info[24][128];
@@ -566,7 +576,7 @@ static void app_images_load(AppEntry *a)
     if (!a->small) a->small = gfx_image_load(a->icon_path, 40);
 }
 
-static void add_app(const char *name, const char *base, const char *exec, const char *icon, int is_settings)
+static void add_app(const char *name, const char *base, const char *exec, const char *icon, int is_settings, int term_mode)
 {
     if (g_app_n >= MAX_APPS) return;
     AppEntry *a = &g_apps[g_app_n];
@@ -584,6 +594,7 @@ static void add_app(const char *name, const char *base, const char *exec, const 
     snprintf(a->exec, sizeof(a->exec), "%s", exec);
     snprintf(a->icon_path, sizeof(a->icon_path), "%s", icon);
     a->is_settings = is_settings;
+    a->term_mode = term_mode;
     resolve_icon(a);
     app_images_load(a);
     g_app_n++;
@@ -660,21 +671,25 @@ static void apps_load(void)
     g_app_n = 0;
     char exec[320], icon[512];
     snprintf(icon, sizeof(icon), "%s/share/images/setting_100.png", sys_root());
-    add_app("Settings", "settings", "", icon, 1);
+    add_app("Settings", "settings", "", icon, 1, 0);
     snprintf(exec, sizeof(exec), "%s/bin/M5CardputerZero-AppStore", sys_root());
     snprintf(icon, sizeof(icon), "%s/share/images/store_100.png", sys_root());
-    add_app("Store", "store", exec, icon, 0);
+    add_app("Store", "store", exec, icon, 0, 0);
+    snprintf(icon, sizeof(icon), "%s/share/images/cli_100.png", sys_root());
+    add_app("CLI", "cli", "", icon, 0, 1);
+    snprintf(icon, sizeof(icon), "%s/share/images/python_100.png", sys_root());
+    add_app("Python", "python", "", icon, 0, 2);
     snprintf(exec, sizeof(exec), "%s/bin/M5CardputerZero-Calculator", sys_root());
     snprintf(icon, sizeof(icon), "%s/share/images/math_100.png", sys_root());
-    add_app("Calculator", "calculator", exec, icon, 0);
+    add_app("Calculator", "calculator", exec, icon, 0, 0);
 
     AppEntry ext[MAX_APPS];
     int en = 0;
     char dir[512];
     snprintf(dir, sizeof(dir), "%s/.local/share/applications", sys_home());
-    collect_dir(dir, ext, MAX_APPS - 3, &en);
+    collect_dir(dir, ext, MAX_APPS - 5, &en);
     snprintf(dir, sizeof(dir), "%s/applications", sys_root());
-    collect_dir(dir, ext, MAX_APPS - 3, &en);
+    collect_dir(dir, ext, MAX_APPS - 5, &en);
     for (int i = 0; i < en; i++) {
         ext[i].order = 100 + i;
         for (size_t k = 0; k < sizeof(g_order_names) / sizeof(g_order_names[0]); k++) {
@@ -2434,6 +2449,28 @@ static void open_info(int kind, long long now)
     push_page(&p);
 }
 
+static void open_term(int mode, long long now)
+{
+    home_overlay_reset();
+    g_term_mode = mode;
+    g_term_esc_t0 = 0;
+    g_term_blink_t = now;
+    g_term_cursor_on = 1;
+    if (g_sim) {
+        term_demo(&g_term, mode == 2);
+        g_term_exited = 0;
+    } else {
+        term_init(&g_term);
+        int rc = term_start(&g_term, mode == 2);
+        g_term_exited = rc != 0;
+    }
+    Page p;
+    memset(&p, 0, sizeof(p));
+    p.kind = PAGE_TERM;
+    p.top = mode;
+    push_page(&p);
+}
+
 static void wifi_reload(void)
 {
     g_wifi_n = sys_wifi_scan(g_wifi, 32);
@@ -2753,6 +2790,45 @@ static char char_for_key(int code, int shift, int caps)
     }
 }
 
+static int term_key_bytes(int code, int shift, int ctrl, int caps, char *out, size_t cap)
+{
+    if (cap < 2) return 0;
+    const char *seq = NULL;
+    if (code == 28 || code == 96) seq = "\r";
+    else if (code == 14 || code == 111) seq = "\x7f";
+    else if (code == 15) seq = "\t";
+    else if (code == 103) seq = "\x1b[A";
+    else if (code == 108) seq = "\x1b[B";
+    else if (code == 106) seq = "\x1b[C";
+    else if (code == 105) seq = "\x1b[D";
+    else if (code == 102) seq = "\x1b[H";
+    else if (code == 107) seq = "\x1b[F";
+    else if (code == 110) seq = "\x1b[2~";
+    if (seq) {
+        size_t n = strlen(seq);
+        if (n > cap - 1) n = cap - 1;
+        memcpy(out, seq, n);
+        out[n] = 0;
+        return (int)n;
+    }
+    char c = char_for_key(code, shift, caps);
+    if (!c) return 0;
+    if (ctrl) {
+        if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 1);
+        else if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 1);
+        else if (c == ' ' || c == '@' || c == '2') c = 0;
+        else if (c == '[' || c == '3') c = 27;
+        else if (c == '\\' || c == '4') c = 28;
+        else if (c == ']' || c == '5') c = 29;
+        else if (c == '^' || c == '6') c = 30;
+        else if (c == '_' || c == '-') c = 31;
+        else return 0;
+    }
+    out[0] = c;
+    out[1] = 0;
+    return 1;
+}
+
 static void text_apply(long long now)
 {
     g_text_buf[g_text_len] = 0;
@@ -2842,7 +2918,9 @@ static void home_activate(int idx, long long now)
     g_car_start = (float)at;
     g_car_anim = 0;
     AppEntry *a = &g_apps[idx];
-    if (a->is_settings) {
+    if (a->term_mode) {
+        open_term(a->term_mode, now);
+    } else if (a->is_settings) {
         open_cats(now);
     } else {
         g_busy = L("正在启动…", "Launching…");
@@ -2858,6 +2936,13 @@ static void home_activate(int idx, long long now)
 
 static void enter_lock(long long now)
 {
+    if (top()->kind == PAGE_TERM) {
+        term_stop(&g_term);
+        g_term_mode = 0;
+        g_term_exited = 0;
+        g_term_esc_t0 = 0;
+        pop_page();
+    }
     home_overlay_reset();
     g_locked = 1;
     g_lock_awake = 0;
@@ -2897,7 +2982,7 @@ static void brightness_change(int delta, long long now)
 int app_text_mode(void)
 {
     if (g_locked) return 0;
-    return top()->kind == PAGE_TEXT;
+    return top()->kind == PAGE_TEXT || top()->kind == PAGE_TERM;
 }
 
 int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
@@ -2906,6 +2991,7 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
     long long now = sys_now_ms();
     if (press == 0) {
         if (code == g_held_key) { g_held_key = 0; g_held_count = 0; }
+        if (code == 1 && top()->kind == PAGE_TERM) g_term_esc_t0 = 0;
         return 1;
     }
     if (g_locked) {
@@ -2946,6 +3032,39 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
     }
     if (code == 225) { if (press == 1) audio_play(SND_SELECT); brightness_change(10, now); return 1; }
     if (code == 224) { if (press == 1) audio_play(SND_SELECT); brightness_change(-10, now); return 1; }
+
+    if (top()->kind == PAGE_TERM) {
+        if (g_term_exited) {
+            if (press == 1) {
+                term_stop(&g_term);
+                g_term_mode = 0;
+                g_term_exited = 0;
+                g_term_esc_t0 = 0;
+                pop_page();
+                audio_play(SND_BACK);
+            }
+            return 1;
+        }
+        if (press != 1 && press != 2) return 1;
+        if (code == 1) {
+            if (press == 1) {
+                if (!g_term_esc_t0) g_term_esc_t0 = now;
+                term_write(&g_term, "\x1b", 1);
+            }
+            g_term_blink_t = now; g_term_cursor_on = 1;
+            return 1;
+        }
+        if (code == 104) { if (press == 1) term_scroll_back(&g_term, 1); return 1; }
+        if (code == 109) { if (press == 1) term_scroll_back(&g_term, -1); return 1; }
+        if (g_term.view_off > 0 && press == 1) term_scroll_reset(&g_term);
+        char tbuf[16];
+        int tn = term_key_bytes(code, shift, ctrl, caps, tbuf, sizeof(tbuf));
+        if (tn > 0) {
+            term_write(&g_term, tbuf, (size_t)tn);
+            g_term_blink_t = now; g_term_cursor_on = 1;
+        }
+        return 1;
+    }
 
     Page *p = top();
 
@@ -3440,6 +3559,35 @@ int app_tick(long long now)
         }
         return dirty;
     }
+    if (top()->kind == PAGE_TERM) {
+        if (!g_sim && g_term.running) {
+            if (term_read(&g_term)) dirty = 1;
+            if (term_poll_exit(&g_term)) {
+                g_term_exited = 1;
+                g_term_esc_t0 = 0;
+                term_feed(&g_term, "\r\n-- Press any key to exit --\r\n", 32);
+                dirty = 1;
+            }
+            if (!g_term_exited && g_term_esc_t0 && now - g_term_esc_t0 >= 5000) {
+                int was_running = g_term.running;
+                term_stop(&g_term);
+                g_term_mode = 0;
+                g_term_exited = 0;
+                g_term_esc_t0 = 0;
+                pop_page();
+                if (was_running) toast_set(now, "%s", L("已退出终端", "Terminal closed"));
+                dirty = 1;
+            }
+            if (!g_term_exited && now - g_term_blink_t >= 500) {
+                g_term_blink_t = now;
+                g_term_cursor_on = !g_term_cursor_on;
+                dirty = 1;
+            }
+        } else if (!g_sim && g_term_exited && !g_term_cursor_on) {
+            g_term_cursor_on = 1;
+            dirty = 1;
+        }
+    }
     /* clock minute */
     {
         struct tm tm;
@@ -3513,6 +3661,15 @@ int app_poll_ms(long long now)
         long long rem = g_held_next - now;
         if (rem < 1) rem = 1;
         if (rem < next) next = rem;
+    }
+    if (top()->kind == PAGE_TERM && !g_locked) {
+        if (!g_sim && g_term.running) {
+            if (next > 30) next = 30;
+        } else {
+            long long rem = 500 - ((now - g_term_blink_t) % 500);
+            if (rem < 16) rem = 16;
+            if (rem < next) next = rem;
+        }
     }
     if (g_locked) return 500;
     if (top()->kind == PAGE_TEXT) {
@@ -4247,6 +4404,111 @@ static void render_lock(long long now)
     draw_text_cy(160, 155.0f, "ZERO", 10.5f, C_YELLOW, 180, 1);
 }
 
+/* ---- embedded terminal ---- */
+static uint16_t term_rgb565(uint32_t c)
+{
+    int r = (int)((c >> 16) & 255), g = (int)((c >> 8) & 255), b = (int)(c & 255);
+    return RGB565(r, g, b);
+}
+
+static const TermCell *term_view_row(const Terminal *t, int r)
+{
+    int idx = t->hist_n + r - t->view_off;
+    if (idx < 0) return NULL;
+    if (idx < t->hist_n) return t->hist[idx];
+    idx -= t->hist_n;
+    if (idx >= TERM_ROWS) return NULL;
+    return t->cells[idx];
+}
+
+static int term_utf8_enc(uint32_t cp, char *out)
+{
+    if (cp < 0x80) { out[0] = (char)cp; return 1; }
+    if (cp < 0x800) {
+        out[0] = (char)(0xC0 | (cp >> 6));
+        out[1] = (char)(0x80 | (cp & 0x3F));
+        return 2;
+    }
+    if (cp < 0x10000) {
+        out[0] = (char)(0xE0 | (cp >> 12));
+        out[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        out[2] = (char)(0x80 | (cp & 0x3F));
+        return 3;
+    }
+    out[0] = (char)(0xF0 | (cp >> 18));
+    out[1] = (char)(0x80 | ((cp >> 12) & 0x3F));
+    out[2] = (char)(0x80 | ((cp >> 6) & 0x3F));
+    out[3] = (char)(0x80 | (cp & 0x3F));
+    return 4;
+}
+
+static void render_term(long long now)
+{
+    Page *p = top();
+    const char *title = (p->top == 2) ? "Python" : "CLI";
+    const uint16_t tbg = RGB565(8, 13, 22);
+    const uint16_t tfg = RGB565(225, 235, 245);
+    draw_bg();
+    draw_topbar(title, now);
+    gfx_rrect(4, 27, 312, 115, 9, tbg, 255);
+    gfx_rrect_stroke(4.5f, 27.5f, 311.0f, 114.0f, 8.5f, 1.0f, C_CARD_EDGE, 180);
+
+    const float x0 = 16.0f, y0 = 32.0f, cw = 6.0f, lh = 15.0f;
+    float saved_scale = g_ui_scale;
+    gfx_set_text_scale(1.0f);
+    for (int r = 0; r < TERM_ROWS; r++) {
+        const TermCell *row = term_view_row(&g_term, r);
+        float ry = y0 + r * lh;
+        for (int c = 0; c < TERM_COLS; c++) {
+            uint32_t cp = ' ';
+            uint32_t fg24 = TERM_DEFAULT_COLOR, bg24 = TERM_DEFAULT_COLOR;
+            uint8_t attr = 0;
+            if (row) {
+                const TermCell *cell = &row[c];
+                cp = cell->cp;
+                fg24 = cell->fg;
+                bg24 = cell->bg;
+                attr = cell->attr;
+            }
+            uint16_t fg = fg24 == TERM_DEFAULT_COLOR ? tfg : term_rgb565(fg24);
+            uint16_t bg = bg24 == TERM_DEFAULT_COLOR ? tbg : term_rgb565(bg24);
+            if (attr & TERM_ATTR_REVERSE) { uint16_t tmp = fg; fg = bg; bg = tmp; }
+            int cur = (!g_term_exited && g_term.running && g_term.view_off == 0 &&
+                       g_term_cursor_on && g_term.cursor_visible &&
+                       r == g_term.cy && c == g_term.cx);
+            if (g_sim && r == g_term.cy && c == g_term.cx && g_term_cursor_on) cur = 1;
+            if (cur) { uint16_t tmp = fg; fg = bg; bg = tmp; }
+            if (bg != tbg) gfx_fill_rect(x0 + c * cw, ry, cw, lh, bg);
+            if (cp > 32 && !(attr & TERM_ATTR_INVISIBLE)) {
+                char ub[8];
+                int n = term_utf8_enc(cp, ub);
+                ub[n] = 0;
+                uint8_t alpha = (attr & TERM_ATTR_FAINT) ? 190 : 255;
+                gfx_text((int)(x0 + c * cw), (int)(ry + 1.0f), ub, 12.0f, fg, alpha, 0);
+            }
+            if (attr & TERM_ATTR_UNDERLINE)
+                gfx_fill_rect(x0 + c * cw, ry + 13.0f, cw, 1.0f, fg);
+        }
+    }
+    gfx_set_text_scale(saved_scale);
+
+    if (g_term.hist_n > 0) {
+        float track_x = 307.0f, track_y = 32.0f, track_h = 105.0f;
+        gfx_rrect(track_x, track_y, 3.0f, track_h, 1.5f, gfx_dim(C_CARD_EDGE, 180), 255);
+        int total = g_term.hist_n + TERM_ROWS;
+        float th = track_h * (float)TERM_ROWS / (float)(total > 0 ? total : 1);
+        if (th < 8.0f) th = 8.0f;
+        float max_off = (float)g_term.hist_n;
+        float pos = max_off > 0 ? (float)g_term.view_off / max_off : 0.0f;
+        float ty = track_y + (track_h - th) * (1.0f - pos);
+        gfx_rrect(track_x, ty, 3.0f, th, 1.5f, C_ACCENT, 255);
+    }
+
+    Hint lhints[] = { { 0, L("PgUp/Dn", "PgUp/Dn"), L("滚动", "Scroll") } };
+    Hint rhints[] = { { 0, "Esc", L("长按退出", "Hold to exit") } };
+    draw_bottom(lhints, 1, rhints, 1);
+}
+
 /* ---- top-level render ---- */
 void app_render(long long now)
 {
@@ -4267,6 +4529,7 @@ void app_render(long long now)
     case PAGE_BT: render_bt(now); break;
     case PAGE_TIMESET: render_timeset(now); break;
     case PAGE_CONFIRM: render_confirm(now); break;
+    case PAGE_TERM: render_term(now); break;
     default: render_home(now); break;
     }
     if (p->kind != PAGE_WIFI) draw_toast(now);
@@ -4398,6 +4661,8 @@ int app_sim_screen(const char *name)
         g_bt_mode = 1; g_bt_n = sys_bt_scan(g_bt, 24, 0); g_bt_sel = 1; g_bt_top = 0; g_bt_connected_idx = 0;
         Page p = {0}; p.kind = PAGE_BT; push_page(&p); return 1;
     }
+    if (!strcmp(name, "cli")) { open_term(1, now); return 1; }
+    if (!strcmp(name, "python")) { open_term(2, now); return 1; }
     if (!strcmp(name, "ext")) { Page p = {0}; p.kind = PAGE_ITEMS; p.cat = CAT_EXT; p.sel = 0; push_page(&p); return 1; }
     if (!strcmp(name, "battery")) { open_info(INFO_BATTERY, now); return 1; }
     if (!strcmp(name, "datetime")) { Page p = {0}; p.kind = PAGE_ITEMS; p.cat = CAT_TIME; p.sel = 1; push_page(&p); return 1; }

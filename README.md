@@ -8,6 +8,7 @@ A lightweight framebuffer launcher replacement for M5Stack Cardputer Zero.
 - Simplified Chinese / English UI
 - 13 settings categories: Screen, Sound, Wi-Fi, Ethernet, Bluetooth, Keyboard,
   ExtPort, Battery, Developer (ADB), User, Date & Time, System and Launcher
+- Built-in CLI (bash) and Python apps backed by a real PTY terminal page
 - Elastic home carousel with a user-curated app list; the drawer always lists
   every installed app (including apps installed from the official Store)
 - Top-bar quick settings (brightness, volume, Bluetooth, Wi-Fi, battery,
@@ -17,7 +18,7 @@ A lightweight framebuffer launcher replacement for M5Stack Cardputer Zero.
 
 ## Layout
 
-- `launcher/src/` — launcher source (`gfx`, `system`, `app`, `main`, `lunar`, `audio`)
+- `launcher/src/` — launcher source (`gfx`, `system`, `app`, `main`, `lunar`, `audio`, `term`)
 - `launcher/third_party/` — `stb_image.h`, `stb_truetype.h`, `miniaudio.h`
 - `launcher/test-assets/` — assets used by the host simulator
 - `launcher/device/` — `zero-priv` privileged helper and desktop file
@@ -62,6 +63,10 @@ The device build uses `aarch64-linux-gnu-gcc -static` and requires the
   Bluetooth power/paired/scan, battery info, power actions, clock/calendar.
 - Top-bar editor: Up/Down selects; `Space` toggles visibility; Left/Right
   moves movable icons; Esc closes. Settings and Clock are fixed/protected.
+- CLI / Python: type on the Cardputer keyboard; arrows/Home/End/Tab/Backspace
+  and Ctrl+letter are forwarded to the PTY; PageUp/PageDown scroll back;
+  hold Esc for 5 seconds to close the terminal. After the shell/Python exits,
+  press any key to return to the launcher.
 
 ## Device deployment
 
