@@ -128,6 +128,14 @@ custom scale. New fonts must be registered with
 (`launcher/src/system.c`), including the measured, clearest default scale and
 a unique persistent config id (5 and 6 are the existing ids).
 
+All UI pages use one logical body font size (`UI_FS=13`) scaled by `scale`:
+home, settings categories/items, lists, choices, info pages, drawer, quick
+panels, text input, device info, and the embedded CLI/Python terminal. The
+terminal shares that size (38×7 grid; capped at the 160% equivalent above
+160% scale so it still fits 320 px). Long values are compacted (for example
+`Cardputer Zero`, `353/167 MB`, `Debian 13`) and top-bar titles use short
+labels so nothing is ellipsized at the enlarged sizes.
+
 Top-bar IDs: 1 Settings (far left), 2 Brightness, 3 Volume, 4 Bluetooth,
 5 Wi-Fi, 6 Battery, 7 Power, 8 Clock/Calendar (centre). IDs 1 and 8 are
 fixed-position and cannot be hidden. The array is stored in visual

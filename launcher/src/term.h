@@ -5,7 +5,7 @@
 #include <stdint.h>
 #include <sys/types.h>
 
-#define TERM_COLS 48
+#define TERM_COLS 38
 #define TERM_ROWS 7
 #define TERM_HIST 64
 

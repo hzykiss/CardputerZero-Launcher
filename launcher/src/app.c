@@ -56,7 +56,7 @@ static const CatDef g_cats[] = {
     { IC_BATTERY,   "电池",       "Battery"     },
     { IC_SHIELD,    "开发者",     "Developer"   },
     { IC_INFO,      "用户",       "User"        },
-    { IC_CLOCK,     "日期与时间", "Date & Time" },
+    { IC_CLOCK,     "日期与时间", "Date/Time" },
     { IC_GEAR,      "系统",       "System"      },
     { IC_HOME,      "启动器设置", "Launcher"    },
 };
@@ -86,7 +86,7 @@ typedef struct {
 
 static const ItemDef items_screen[] = {
     { IT_BRIGHT,   T_SLIDER, "亮度",     "Brightness"     },
-    { IT_DARKTIME, T_CHOICE, "自动熄屏", "Auto Screen Off" },
+    { IT_DARKTIME, T_CHOICE, "自动熄屏", "Screen Off"      },
     { IT_FONT,     T_CHOICE, "字体",     "Font"            },
     { IT_THEME,    T_CHOICE, "主题",     "Theme"           },
     { IT_ICONSTYLE,T_CHOICE, "图标风格", "Icon Style"      },
@@ -99,7 +99,7 @@ static const ItemDef items_sound[] = {
 static const ItemDef items_wifi[] = {
     { IT_WIFI_EN,     T_TOGGLE, "Wi-Fi",         "Wi-Fi"              },
     { IT_WIFI_NETS,   T_ACTION, "连接网络",      "Networks"           },
-    { IT_WIFI_HIDDEN, T_ACTION, "连接隐藏网络",  "Join Hidden Network" },
+    { IT_WIFI_HIDDEN, T_ACTION, "隐藏网络",      "Hidden Network"      },
 };
 static const ItemDef items_eth[] = {
     { IT_ETH_EN,   T_TOGGLE, "启用有线网络", "Enable Ethernet" },
@@ -107,14 +107,14 @@ static const ItemDef items_eth[] = {
 };
 static const ItemDef items_bt[] = {
     { IT_BT_POWER,  T_TOGGLE, "启用蓝牙",     "Bluetooth Power"   },
-    { IT_BT_ALIAS,  T_TEXT,   "设备别名",     "Device Alias"      },
+    { IT_BT_ALIAS,  T_TEXT,   "设备别名",     "Alias"             },
     { IT_BT_DISC,   T_TOGGLE, "可被发现",     "Discoverable"      },
     { IT_BT_NAMED,  T_TOGGLE, "仅已命名设备", "Named Only"        },
     { IT_BT_PAIRED, T_ACTION, "已配对设备",   "Paired Devices"    },
     { IT_BT_SCAN,   T_ACTION, "扫描设备",     "Scan"              },
 };
 static const ItemDef items_kb[] = {
-    { IT_KB_EXT, T_TOGGLE, "外接键盘", "External Keyboard" },
+    { IT_KB_EXT, T_TOGGLE, "外接键盘", "External KB"       },
 };
 static const ItemDef items_ext[] = {
     { IT_EXT5V,   T_TOGGLE, "Ext 5V 供电",   "Ext 5V Power"   },
@@ -439,6 +439,7 @@ static float g_ui_info_pitch = 16.2f;
 #define UI_CARD_Y     27.0f
 #define UI_CARD_W     312.0f
 #define UI_CARD_H     115.0f
+#define UI_FS         13.0f  /* unified interface font size (effective px = cfg_scale / 10) */
 #define UI_INFO_ROWS  (g_ui_info_rows)
 
 static void apply_ui_scale(void)
@@ -472,45 +473,52 @@ typedef struct {
 static int hint_kw(const Hint *h)
 {
     if (h->icon) return 13;
-    int w = gfx_text_w(h->key, 10.0f) + 9;
+    int w = gfx_text_w(h->key, UI_FS) + 5;
     return w < 13 ? 13 : w;
 }
 static int hint_w(const Hint *h)
 {
     int w = hint_kw(h);
-    if (h->label && h->label[0]) w += 4 + gfx_text_w(h->label, 11.0f);
+    if (h->label && h->label[0]) w += 2 + gfx_text_w(h->label, UI_FS);
     return w;
 }
 static void draw_hint(int x, int cy, const Hint *h)
 {
     int kw = hint_kw(h);
-    int kh = 13;
-    gfx_rrect((float)x, (float)cy - kh / 2.0f, (float)kw, (float)kh, 3.5f, C_KEY, 255);
+    int kh = 16;
+    gfx_rrect((float)x, (float)cy - kh / 2.0f, (float)kw, (float)kh, 4.0f, C_KEY, 255);
     if (h->icon) {
-        gfx_icon(h->icon, x + kw / 2.0f, cy, 5.2f, C_KEY_TXT, 255);
+        gfx_icon(h->icon, x + kw / 2.0f, cy, 6.4f, C_KEY_TXT, 255);
     } else {
-        draw_text_cy(x + kw / 2, cy, h->key, 10.0f, C_KEY_TXT, 255, 1);
+        draw_text_cy(x + kw / 2, cy, h->key, UI_FS, C_KEY_TXT, 255, 1);
     }
     if (h->label && h->label[0]) {
-        draw_text_cy(x + kw + 4, cy, h->label, 11.0f, C_DIM, 255, 0);
+        draw_text_cy(x + kw + 2, cy, h->label, UI_FS, C_DIM, 255, 0);
     }
 }
 static void draw_bottom(const Hint *left, int nl, const Hint *right, int nr)
 {
     gfx_rrect(4, 145, 312, 21, 10, C_BAR, 255);
     gfx_rrect_stroke(4.5f, 145.5f, 311.0f, 20.0f, 9.5f, 1.0f, C_BAR_EDGE, 170);
+    int gap = 4;
+    int lw = 0, rw = 0;
+    for (;;) {
+        lw = 0; rw = 0;
+        for (int i = 0; i < nl; i++) lw += hint_w(&left[i]) + (i ? gap : 0);
+        for (int i = 0; i < nr; i++) rw += hint_w(&right[i]) + (i ? gap : 0);
+        if (lw + rw + (nl && nr ? gap : 0) <= 300 || gap <= 1) break;
+        gap--;
+    }
     int cy = 156;
-    int x = 12;
+    int x = 11;
     for (int i = 0; i < nl; i++) {
         draw_hint(x, cy, &left[i]);
-        x += hint_w(&left[i]) + 7;
+        x += hint_w(&left[i]) + gap;
     }
-    int total = 0;
-    for (int i = 0; i < nr; i++) total += hint_w(&right[i]) + (i ? 6 : 0);
-    int xr = 308 - total;
+    int xr = 309 - rw;
     for (int i = 0; i < nr; i++) {
         draw_hint(xr, cy, &right[i]);
-        xr += hint_w(&right[i]) + 6;
+        xr += hint_w(&right[i]) + gap;
     }
 }
 
@@ -1284,7 +1292,7 @@ static void draw_status_icons(long long now)
     uint16_t bcol = b->charging ? C_GREEN : (pct <= 15 ? C_RED : (pct <= 30 ? C_ORANGE : C_TEXT));
     char bp[16];
     snprintf(bp, sizeof(bp), "%d%%", pct);
-    float batt_tw = (float)gfx_text_w(bp, 10.5f);
+    float batt_tw = (float)gfx_text_w(bp, UI_FS);
 
     BarSlot slots[QS_TOTAL];
     int n = 0;
@@ -1303,7 +1311,7 @@ static void draw_status_icons(long long now)
         sys_localtime(&tm);
         char clk[16];
         snprintf(clk, sizeof(clk), "%02d:%02d", tm.tm_hour, tm.tm_min);
-        float cw = (float)gfx_text_w(clk, 14.5f);
+        float cw = (float)gfx_text_w(clk, UI_FS);
         min_left = 165.0f + cw * 0.5f + 4.0f;
     }
     float max_width = 312.5f - min_left;
@@ -1380,7 +1388,7 @@ static void draw_status_icons(long long now)
             gfx_icon(IC_POWER, cx, 13.5f, S, C_TEXT, 255);
             break;
         case QS_BATT: {
-            draw_text_cy((int)lroundf(sl->text_right), 13.5f, bp, 10.5f, bcol, 255, 2);
+            draw_text_cy((int)lroundf(sl->text_right), 13.5f, bp, UI_FS, bcol, 255, 2);
             gfx_icon(IC_BATTERY, cx, 13.5f, S, bcol, 255);
             float fillpct = pct / 100.0f;
             if (fillpct > 0.0f)
@@ -1404,24 +1412,24 @@ static void draw_topbar(const char *title, long long now)
         sys_localtime(&tm);
         char clk[16];
         snprintf(clk, sizeof(clk), "%02d:%02d", tm.tm_hour, tm.tm_min);
-        clock_half = (float)gfx_text_w(clk, 14.5f) * 0.5f;
+        clock_half = (float)gfx_text_w(clk, UI_FS) * 0.5f;
     }
     if (bar_item_visible(QS_SETTINGS)) {
         if (g_bar_focus == QS_SETTINGS) {
             gfx_rrect(5.5f, 4.5f, 32.5f, 18.0f, 7.0f, C_HL, 255);
             gfx_rrect_stroke(5.5f, 4.5f, 32.5f, 18.0f, 7.0f, 1.0f, C_ACCENT, 235);
         }
-        draw_text_cy(tx, tcy, "ZERO", 12.2f, C_YELLOW, 255, 0);
-        tx += gfx_text_w("ZERO", 12.2f);
+        draw_text_cy(tx, tcy, "ZERO", UI_FS, C_YELLOW, 255, 0);
+        tx += gfx_text_w("ZERO", UI_FS);
         if (title && *title) {
-            draw_text_cy(tx, tcy, " / ", 12.0f, C_DIMMER, 255, 0);
-            tx += gfx_text_w(" / ", 12.0f);
-            int maxw = (clock_vis ? (int)(165.0f - clock_half - 3.0f) : 147) - tx;
+            draw_text_cy(tx, tcy, "/", UI_FS, C_DIMMER, 255, 0);
+            tx += gfx_text_w("/", UI_FS) + 2;
+            int maxw = (clock_vis ? (int)(165.0f - clock_half - 4.0f) : 147) - tx;
             if (maxw < 24) maxw = 24;
-            draw_text_fit_cy(tx, tcy, title, 12.0f, (float)maxw, C_DIM, 255, 0);
+            draw_text_fit_cy(tx, tcy, title, UI_FS, (float)maxw, C_DIM, 255, 0);
         }
     } else if (title && *title) {
-        draw_text_fit_cy(tx, tcy, title, 12.0f, 136.0f, C_DIM, 255, 0);
+        draw_text_fit_cy(tx, tcy, title, UI_FS, 136.0f, C_DIM, 255, 0);
     }
     if (bar_item_visible(QS_CLOCK)) {
         if (g_bar_focus == QS_CLOCK) draw_qs_highlight(165.0f, 13.5f, 26.0f);
@@ -1429,7 +1437,7 @@ static void draw_topbar(const char *title, long long now)
         sys_localtime(&tm);
         char clk[16];
         snprintf(clk, sizeof(clk), "%02d:%02d", tm.tm_hour, tm.tm_min);
-        draw_text_cy(165, tcy, clk, 14.5f, C_TEXT, 255, 1);
+        draw_text_cy(165, tcy, clk, UI_FS, C_TEXT, 255, 1);
     }
     draw_status_icons(now);
 }
@@ -1547,34 +1555,34 @@ static void qs_value_label(int kind, char *out, size_t n)
     out[0] = 0;
     switch (kind) {
     case QS_SETTINGS:
-        snprintf(out, n, "%s", L("打开设置", "Open Settings"));
+        snprintf(out, n, "%s", L("设置", "Settings"));
         break;
     case QS_BRIGHT:
-        snprintf(out, n, "%s %d%%", L("亮度", "Brightness"), g_s.bright);
+        snprintf(out, n, L("亮度 %d%%", "Bri %d%%"), g_s.bright);
         break;
     case QS_VOL:
-        snprintf(out, n, "%s %d%%", L("音量", "Volume"), g_s.vol);
+        snprintf(out, n, L("音量 %d%%", "Vol %d%%"), g_s.vol);
         break;
     case QS_BT:
-        if (!g_s.bt.present) snprintf(out, n, "%s %s", L("蓝牙", "Bluetooth"), L("无适配器", "No adapter"));
+        if (!g_s.bt.present) snprintf(out, n, "%s", L("无蓝牙", "No BT"));
         else if (g_s.bt.powered) {
             if (g_s.bt.alias[0]) snprintf(out, n, "%.40s", g_s.bt.alias);
-            else snprintf(out, n, "%s %s", L("蓝牙", "Bluetooth"), L("开", "On"));
-        } else snprintf(out, n, "%s %s", L("蓝牙", "Bluetooth"), L("关", "Off"));
+            else snprintf(out, n, "%s", L("蓝牙 开", "BT On"));
+        } else snprintf(out, n, "%s", L("蓝牙 关", "BT Off"));
         break;
     case QS_WIFI:
         if (!g_s.wifi_en) snprintf(out, n, "Wi-Fi %s", L("关", "Off"));
         else if (g_s.wifi_conn && g_s.ssid[0]) snprintf(out, n, "%.46s", g_s.ssid);
-        else snprintf(out, n, "Wi-Fi %s", L("未连接", "Not connected"));
+        else snprintf(out, n, "%s", L("Wi-Fi 无", "No Wi-Fi"));
         break;
     case QS_BATT:
-        snprintf(out, n, "%s %d%%", L("电池", "Battery"), g_s.bat.present ? g_s.bat.pct : 0);
+        snprintf(out, n, L("电池 %d%%", "Bat %d%%"), g_s.bat.present ? g_s.bat.pct : 0);
         break;
     case QS_POWER:
-        snprintf(out, n, "%s", L("电源选项", "Power Options"));
+        snprintf(out, n, "%s", L("电源", "Power"));
         break;
     case QS_CLOCK:
-        snprintf(out, n, "%s", L("时钟与日历", "Clock & Calendar"));
+        snprintf(out, n, "%s", L("时钟", "Clock"));
         break;
     }
 }
@@ -1608,10 +1616,10 @@ static void draw_qs_slider(int kind)
     uint16_t accent = isvol ? C_ACCENT : C_YELLOW;
     uint16_t ic = isvol ? (v <= 0 ? IC_SPEAKER_MUTE : IC_SPEAKER) : IC_BRIGHT;
     gfx_icon(ic, 60.0f, 63.0f, 9.4f, accent, 255);
-    draw_text_cy(76, 63.0f, qs_name(kind), 13.0f, C_TEXT, 255, 0);
+    draw_text_cy(76, 63.0f, qs_name(kind), UI_FS, C_TEXT, 255, 0);
     char val[16];
     snprintf(val, sizeof(val), "%d%%", v);
-    draw_text_cy(266, 63.0f, val, 15.0f, accent, 255, 2);
+    draw_text_cy(266, 63.0f, val, UI_FS, accent, 255, 2);
     float sx0 = 58.0f, sx1 = 264.0f, sy = 85.0f;
     gfx_rrect(sx0, sy - 2.5f, sx1 - sx0, 5.0f, 2.5f, C_FAINT, 255);
     float fill = (sx1 - sx0) * (float)v / 100.0f;
@@ -1620,7 +1628,7 @@ static void draw_qs_slider(int kind)
     gfx_circle(kx, sy, 5.6f, C_TEXT, 255);
     gfx_circle(kx, sy, 2.8f, accent, 255);
     gfx_icon(IC_ARROW_LEFT, 138.0f, 106.0f, 4.6f, C_DIMMER, 255);
-    draw_text_cy(160, 106.0f, L("调整", "Adjust"), 9.8f, C_DIMMER, 255, 1);
+    draw_text_cy(160, 106.0f, L("调整", "Adjust"), UI_FS, C_DIMMER, 255, 1);
     gfx_icon(IC_ARROW_RIGHT, 182.0f, 106.0f, 4.6f, C_DIMMER, 255);
 }
 
@@ -1629,13 +1637,13 @@ static void draw_qs_wifi(void)
     gfx_rrect(36, 28, 248, 109, 11, C_CARD, 255);
     gfx_rrect_stroke(36.5f, 28.5f, 247.0f, 108.0f, 10.5f, 1.2f, C_HL_EDGE, 230);
     gfx_icon(IC_WIFI, 52.0f, 40.0f, 8.4f, g_s.wifi_en ? C_ACCENT : C_DIMMER, 255);
-    draw_text_cy(65, 40.0f, "Wi-Fi", 13.2f, C_TEXT, 255, 0);
+    draw_text_cy(65, 40.0f, "Wi-Fi", UI_FS, C_TEXT, 255, 0);
     char st[96];
     if (!g_s.wifi_en) snprintf(st, sizeof(st), "%s", L("已关闭", "Off"));
     else if (g_s.wifi_conn && g_s.ssid[0]) snprintf(st, sizeof(st), "%s · %.40s", L("已连接", "Connected"), g_s.ssid);
     else if (g_s.wlan_up) snprintf(st, sizeof(st), "%s", L("链路已启用，未关联", "Link up, not associated"));
     else snprintf(st, sizeof(st), "%s", L("未连接", "Not connected"));
-    draw_text_fit_cy(52, 54.0f, st, 10.0f, 216.0f, g_s.wifi_conn ? C_GREEN : C_DIM, 255, 0);
+    draw_text_fit_cy(52, 54.0f, st, UI_FS, 220.0f, g_s.wifi_conn ? C_GREEN : C_DIM, 255, 0);
     float ry = 66.0f, rh = 28.5f;
     for (int i = 0; i < 2; i++) {
         float y = ry + i * rh;
@@ -1643,10 +1651,10 @@ static void draw_qs_wifi(void)
         draw_quick_row_bg(36, 248, y, rh, sel);
         float cy = y + (rh - 1.2f) * 0.5f;
         if (i == 0) {
-            draw_text_cy(52, cy, L("Wi-Fi 开关", "Wi-Fi Power"), 11.8f, sel ? C_TEXT : C_DIM, 255, 0);
+            draw_text_cy(52, cy, L("Wi-Fi 开关", "Wi-Fi Power"), UI_FS, sel ? C_TEXT : C_DIM, 255, 0);
             draw_qs_toggle(246, cy, g_s.wifi_en);
         } else {
-            draw_text_cy(52, cy, L("连接网络", "Networks"), 11.8f, sel ? C_TEXT : C_DIM, 255, 0);
+            draw_text_cy(52, cy, L("连接网络", "Networks"), UI_FS, sel ? C_TEXT : C_DIM, 255, 0);
             gfx_icon(IC_ARROW_RIGHT, 261.0f, cy, 4.8f, sel ? C_ACCENT : C_DIM, 255);
         }
     }
@@ -1657,14 +1665,14 @@ static void draw_qs_bt(void)
     gfx_rrect(36, 27, 248, 112, 11, C_CARD, 255);
     gfx_rrect_stroke(36.5f, 27.5f, 247.0f, 111.0f, 10.5f, 1.2f, C_HL_EDGE, 230);
     gfx_icon(IC_BLUETOOTH, 52.0f, 38.0f, 8.2f, (g_s.bt.present && g_s.bt.powered) ? C_ACCENT : C_DIMMER, 255);
-    draw_text_cy(65, 38.0f, L("蓝牙", "Bluetooth"), 13.2f, C_TEXT, 255, 0);
+    draw_text_cy(65, 38.0f, L("蓝牙", "Bluetooth"), UI_FS, C_TEXT, 255, 0);
     char st[96];
     if (!g_s.bt.present) snprintf(st, sizeof(st), "%s", L("未检测到蓝牙适配器", "No Bluetooth adapter"));
     else if (g_s.bt.powered) {
         if (g_s.bt.alias[0]) snprintf(st, sizeof(st), "%s · %.38s", L("已开启", "On"), g_s.bt.alias);
         else snprintf(st, sizeof(st), "%s", L("已开启", "On"));
     } else snprintf(st, sizeof(st), "%s", L("已关闭", "Off"));
-    draw_text_fit_cy(52, 51.0f, st, 10.0f, 216.0f, g_s.bt.powered ? C_GREEN : C_DIM, 255, 0);
+    draw_text_fit_cy(52, 51.0f, st, UI_FS, 220.0f, g_s.bt.powered ? C_GREEN : C_DIM, 255, 0);
     float ry = 58.0f, rh = 25.0f;
     static const char *zh_rows[3] = { "电源开关", "已配对设备", "扫描设备" };
     static const char *en_rows[3] = { "Power", "Paired Devices", "Scan Devices" };
@@ -1673,7 +1681,7 @@ static void draw_qs_bt(void)
         int sel = (g_quick_row == i);
         draw_quick_row_bg(36, 248, y, rh, sel);
         float cy = y + (rh - 1.2f) * 0.5f;
-        draw_text_cy(52, cy, cfg_lang ? en_rows[i] : zh_rows[i], 11.6f, sel ? C_TEXT : C_DIM, 255, 0);
+        draw_text_cy(52, cy, cfg_lang ? en_rows[i] : zh_rows[i], UI_FS, sel ? C_TEXT : C_DIM, 255, 0);
         if (i == 0) draw_qs_toggle(246, cy, g_s.bt.present && g_s.bt.powered);
         else gfx_icon(IC_ARROW_RIGHT, 261.0f, cy, 4.6f, sel ? C_ACCENT : C_DIM, 255);
     }
@@ -1684,15 +1692,15 @@ static void draw_qs_battery(void)
     gfx_rrect(36, 29, 248, 107, 11, C_CARD, 255);
     gfx_rrect_stroke(36.5f, 29.5f, 247.0f, 106.0f, 10.5f, 1.2f, C_HL_EDGE, 230);
     gfx_icon(IC_BATTERY, 52.0f, 40.0f, 8.8f, g_s.bat.charging ? C_GREEN : C_YELLOW, 255);
-    draw_text_cy(65, 40.0f, L("电池", "Battery"), 13.2f, C_TEXT, 255, 0);
+    draw_text_cy(65, 40.0f, L("电池", "Battery"), UI_FS, C_TEXT, 255, 0);
     if (!g_s.bat.present) {
-        draw_text_cy(160, 86.0f, L("未检测到电池", "No battery detected"), 12.0f, C_DIM, 255, 1);
+        draw_text_cy(160, 86.0f, L("未检测到电池", "No battery detected"), UI_FS, C_DIM, 255, 1);
         return;
     }
     BatteryInfo *b = &g_s.bat;
     char pct[16];
     snprintf(pct, sizeof(pct), "%d%%", b->pct);
-    draw_text_cy(270, 40.0f, pct, 15.0f, b->charging ? C_GREEN : C_YELLOW, 255, 2);
+    draw_text_cy(270, 40.0f, pct, UI_FS, b->charging ? C_GREEN : C_YELLOW, 255, 2);
     float bx = 50.0f, bw = 220.0f, by = 51.0f;
     gfx_rrect(bx, by, bw, 6.5f, 3.2f, C_FAINT, 255);
     float fill = bw * clampi(b->pct, 0, 100) / 100.0f;
@@ -1710,7 +1718,7 @@ static void draw_qs_battery(void)
     const char *en[4] = { "Status", "Voltage", "Current", "Temperature" };
     const char *vals[4] = { status, volt, cur, temp };
     for (int i = 0; i < 4; i++) {
-        draw_kv_cy(50.0f, 67.0f + i * 15.8f, cfg_lang ? en[i] : zh[i], vals[i], 10.2f, 10.4f, 220.0f);
+        draw_kv_cy(50.0f, 67.5f + i * 16.0f, cfg_lang ? en[i] : zh[i], vals[i], UI_FS, UI_FS, 220.0f);
     }
 }
 
@@ -1720,7 +1728,7 @@ static void draw_qs_power(long long now)
     gfx_rrect(36, 33, 248, 101, 11, C_CARD, 255);
     gfx_rrect_stroke(36.5f, 33.5f, 247.0f, 100.0f, 10.5f, 1.2f, C_HL_EDGE, 230);
     gfx_icon(IC_POWER, 52.0f, 45.0f, 7.6f, C_ACCENT, 255);
-    draw_text_cy(65, 45.0f, L("电源", "Power"), 12.6f, C_TEXT, 255, 0);
+    draw_text_cy(65, 45.0f, L("电源", "Power"), UI_FS, C_TEXT, 255, 0);
     static const char *zh_rows[3] = { "锁定屏幕", "重新启动", "关机" };
     static const char *en_rows[3] = { "Lock Screen", "Reboot", "Shutdown" };
     static const int icons[3] = { IC_LOCK, IC_REBOOT, IC_POWER };
@@ -1730,7 +1738,7 @@ static void draw_qs_power(long long now)
         draw_quick_row_bg(36, 248, ry, 24.0f, sel);
         float cy = ry + 11.4f;
         gfx_icon(icons[i], 52.0f, cy, 5.4f, sel ? C_ACCENT : C_DIM, 255);
-        draw_text_cy(64, cy, cfg_lang ? en_rows[i] : zh_rows[i], 11.8f, sel ? C_TEXT : C_DIM, 255, 0);
+        draw_text_cy(64, cy, cfg_lang ? en_rows[i] : zh_rows[i], UI_FS, sel ? C_TEXT : C_DIM, 255, 0);
         if (i == 2) gfx_icon(IC_ARROW_RIGHT, 263.0f, cy, 4.6f, sel ? C_RED : C_DIMMER, 255);
         else gfx_icon(IC_ARROW_RIGHT, 263.0f, cy, 4.6f, sel ? C_ACCENT : C_DIMMER, 255);
     }
@@ -1739,42 +1747,42 @@ static void draw_qs_power(long long now)
 static void draw_qs_clock(long long now)
 {
     (void)now;
-    gfx_rrect(36, 29, 248, 107, 11, C_CARD, 255);
-    gfx_rrect_stroke(36.5f, 29.5f, 247.0f, 106.0f, 10.5f, 1.2f, C_HL_EDGE, 230);
+    gfx_rrect(30, 25, 260, 116, 11, C_CARD, 255);
+    gfx_rrect_stroke(30.5f, 25.5f, 259.0f, 115.0f, 10.5f, 1.2f, C_HL_EDGE, 230);
     struct tm tm;
     sys_localtime(&tm);
-    gfx_icon(IC_CLOCK, 53.0f, 41.0f, 7.6f, C_ACCENT, 255);
-    draw_text_cy(66, 41.0f, L("时钟与日历", "Clock & Calendar"), 12.4f, C_TEXT, 255, 0);
+    gfx_icon(IC_CLOCK, 48.0f, 38.0f, 7.6f, C_ACCENT, 255);
+    draw_text_cy(61, 38.0f, L("时钟与日历", "Clock & Calendar"), UI_FS, C_TEXT, 255, 0);
     char big[16], date[80], lunar[128], term[96];
     snprintf(big, sizeof(big), "%02d:%02d", tm.tm_hour, tm.tm_min);
     static const char *zwk[] = { "日", "一", "二", "三", "四", "五", "六" };
+    static const char *ewk[] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
     if (cfg_lang)
-        snprintf(date, sizeof(date), "%04d-%02d-%02d  %s", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
-                 (const char *[]){ "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" }[tm.tm_wday]);
+        snprintf(date, sizeof(date), "%04d-%02d-%02d %s", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, ewk[tm.tm_wday % 7]);
     else
-        snprintf(date, sizeof(date), "%04d年%02d月%02d日  星期%s", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, zwk[tm.tm_wday]);
-    draw_text_cy(160, 61.0f, big, 22.5f, C_TEXT, 255, 1);
-    draw_text_cy(160, 79.0f, date, 10.4f, C_DIM, 255, 1);
+        snprintf(date, sizeof(date), "%04d-%02d-%02d 周%s", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, zwk[tm.tm_wday % 7]);
+    draw_text_cy(160, 60.0f, big, 22.5f, C_TEXT, 255, 1);
+    draw_text_cy(160, 82.0f, date, UI_FS, C_DIM, 255, 1);
     LunarDate ld; int has_lunar = 0;
     if (lunar_from_solar(tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, &ld) == 0) {
         has_lunar = 1;
         if (cfg_lang)
-            snprintf(lunar, sizeof(lunar), "Lunar %s%s  Year of %s", ld.leap ? "leap " : "", ld.month_name, ld.zodiac);
+            snprintf(lunar, sizeof(lunar), "Lunar %s%s · %s", ld.leap ? "leap " : "", ld.month_name, ld.day_name);
         else
-            snprintf(lunar, sizeof(lunar), "农历 %s%s  %s年【%s】", ld.leap ? "闰" : "", ld.month_name, ld.ganzhi, ld.zodiac);
+            snprintf(lunar, sizeof(lunar), "农历%s%s · %s%s年", ld.leap ? "闰" : "", ld.month_name, ld.ganzhi, ld.zodiac);
     } else {
         snprintf(lunar, sizeof(lunar), "%s", L("农历日期不可用", "Lunar date unavailable"));
     }
-    draw_text_fit_cy(160, 93.0f, lunar, 10.8f, 224.0f, C_YELLOW, 255, 1);
+    draw_text_fit_cy(160, 99.0f, lunar, UI_FS, 236.0f, C_YELLOW, 255, 1);
     const char *st = solar_term_on(tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday);
     if (st) {
         if (cfg_lang) snprintf(term, sizeof(term), "Solar term: %s", st);
         else snprintf(term, sizeof(term), "节气：%s", st);
-        draw_text_cy(160, 107.0f, term, 10.6f, C_ACCENT, 255, 1);
+        draw_text_fit_cy(160, 115.0f, term, UI_FS, 236.0f, C_ACCENT, 255, 1);
     } else {
-        if (has_lunar) draw_text_fit_cy(160, 107.0f, L("二十四节气 · 农历已同步", "24 Solar Terms · Lunar calendar"), 9.6f, 224.0f, C_DIMMER, 255, 1);
+        if (has_lunar) draw_text_fit_cy(160, 115.0f, L("二十四节气 · 农历已同步", "24 Terms · Lunar Synced"), UI_FS, 236.0f, C_DIM, 255, 1);
     }
-    draw_text_fit_cy(160, 121.0f, g_s.tz[0] ? g_s.tz : "Asia/Shanghai", 9.0f, 224.0f, C_DIMMER, 255, 1);
+    draw_text_fit_cy(160, 131.0f, g_s.tz[0] ? g_s.tz : "Asia/Shanghai", UI_FS, 236.0f, C_DIMMER, 255, 1);
 }
 
 static void bar_edit_move(int dir)
@@ -1797,39 +1805,38 @@ static void bar_edit_move(int dir)
 static void draw_bar_edit(void)
 {
     gfx_blend_rect_rgb(0, 0, FB_W, FB_H, RGB565(2, 5, 11), 192);
-    const float x = 22.0f, y = 4.0f, w = 276.0f, h = 162.0f;
+    const float x = 18.0f, y = 1.0f, w = 284.0f, h = 167.0f;
     gfx_rrect(x, y, w, h, 12.0f, C_CARD, 255);
     gfx_rrect_stroke(x + 0.5f, y + 0.5f, w - 1.0f, h - 1.0f, 11.5f, 1.2f, C_ACCENT, 200);
-    draw_text_fit_cy(x + 16.0f, 15.5f, L("顶栏图标与顺序", "Top Bar Icons & Order"), 13.0f, w - 32.0f, C_TEXT, 255, 0);
-    draw_text_fit_cy(x + 16.0f, 28.5f, L("选择、显示隐藏与调整位置", "Select, show/hide and reorder"), 9.4f, w - 32.0f, C_DIM, 255, 0);
-    gfx_line(x + 12.0f, 36.0f, x + w - 12.0f, 36.0f, 1.0f, C_CARD_EDGE, 180);
-    const float rh = 13.2f;
+    draw_text_fit_cy(x + 14.0f, 10.5f, L("顶栏图标与顺序", "Top Bar Icons & Order"), UI_FS, w - 28.0f, C_TEXT, 255, 0);
+    gfx_line(x + 12.0f, 19.0f, x + w - 12.0f, 19.0f, 1.0f, C_CARD_EDGE, 180);
+    const float rh = 16.0f;
     for (int i = 0; i < QS_TOTAL; i++) {
         int id = cfg_bar_order[i];
         int on = cfg_bar_on[i] ? 1 : 0;
         int sel = (i == g_bar_edit_sel);
-        float ry = 38.0f + i * rh;
+        float ry = 20.0f + i * rh;
         float cy = ry + rh * 0.5f;
         if (sel) {
-            gfx_rrect(x + 7.0f, ry, w - 14.0f, rh - 0.6f, 4.2f, C_HL, 255);
-            gfx_rrect(x + 9.0f, cy - 4.2f, 2.2f, 8.4f, 1.1f, C_ACCENT, 255);
+            gfx_rrect(x + 7.0f, ry, w - 14.0f, rh - 0.6f, 4.5f, C_HL, 255);
+            gfx_rrect(x + 9.0f, cy - 5.0f, 2.4f, 10.0f, 1.2f, C_ACCENT, 255);
         }
-        float bx = x + 15.0f, by = cy - 4.5f;
+        float bx = x + 15.0f, by = cy - 5.0f;
         uint16_t box = on ? C_ACCENT : C_DIMMER;
-        gfx_rrect_stroke(bx, by, 9.0f, 9.0f, 2.4f, 1.2f, box, 255);
-        if (on) gfx_rrect(bx + 2.3f, by + 2.3f, 4.4f, 4.4f, 1.2f, box, 255);
+        gfx_rrect_stroke(bx, by, 10.0f, 10.0f, 2.6f, 1.2f, box, 255);
+        if (on) gfx_rrect(bx + 2.5f, by + 2.5f, 5.0f, 5.0f, 1.3f, box, 255);
         const char *nm = qs_name(id);
         uint16_t lcol = on ? (sel ? C_TEXT : C_DIM) : C_DIMMER;
-        draw_text_fit_cy((int)(x + 29.0f), cy, nm, 11.2f, 138.0f, lcol, 255, 0);
-        int lw = gfx_text_w(nm, 11.2f);
-        if ((id == QS_SETTINGS || id == QS_CLOCK) && x + 29.0f + lw + 5.0f < x + w - 50.0f)
-            draw_text_cy((int)(x + 29.0f + lw + 5.0f), cy, L("固定", "Fixed"), 8.4f, C_DIMMER, 255, 0);
-        draw_text_cy((int)(x + w - 14.0f), cy, on ? L("显示", "Shown") : L("隐藏", "Hidden"), 9.2f,
+        draw_text_fit_cy((int)(x + 31.0f), cy, nm, UI_FS, 136.0f, lcol, 255, 0);
+        int lw = gfx_text_w(nm, UI_FS);
+        if ((id == QS_SETTINGS || id == QS_CLOCK) && x + 31.0f + lw + 5.0f < x + w - 48.0f)
+            draw_text_cy((int)(x + 31.0f + lw + 5.0f), cy, L("固定", "Fixed"), UI_FS, C_DIMMER, 255, 0);
+        draw_text_cy((int)(x + w - 12.0f), cy, on ? L("显示", "Shown") : L("隐藏", "Hidden"), UI_FS,
                      on ? C_ACCENT : C_DIMMER, 255, 2);
     }
-    draw_text_fit_cy(x + w * 0.5f, 154.0f,
-                     L("↑↓ 选择 · 空格 显隐 · ←→ 移动 · Esc 完成", "↑↓ Select · Space Show/Hide · ←→ Move · Esc Done"),
-                     8.8f, w - 26.0f, C_DIM, 255, 1);
+    draw_text_fit_cy(x + w * 0.5f, 157.0f,
+                     L("↑↓选择 · 空格显隐 · ←→移动 · Esc", "↑↓ Pick · Space · ←→ Move · Esc"),
+                     UI_FS, w - 20.0f, C_DIM, 255, 1);
 }
 
 static void draw_app_icon(const GfxImage *im, float x, float y, float w, float h, uint8_t alpha)
@@ -1858,10 +1865,10 @@ static void draw_drawer_overlay(long long now)
     int sel = clampi(g_drawer_sel, 0, n - 1);
     int page = sel / per;
     if (page >= pages) page = pages - 1;
-    draw_text_cy(16, 39.0f + oy, L("全部应用", "All Apps"), 11.6f, C_DIM, 255, 0);
+    draw_text_cy(16, 39.0f + oy, L("全部应用", "All Apps"), UI_FS, C_DIM, 255, 0);
     char pgbuf[24];
     snprintf(pgbuf, sizeof(pgbuf), "%d / %d", page + 1, pages);
-    draw_text_cy(304, 39.0f + oy, pgbuf, 9.8f, C_DIMMER, 255, 2);
+    draw_text_cy(304, 39.0f + oy, pgbuf, UI_FS, C_DIMMER, 255, 2);
     gfx_line(14, 46.0f + oy, 306, 46.0f + oy, 1.0f, C_CARD_EDGE, 170);
     int start = page * per;
     for (int i = 0; i < per; i++) {
@@ -1881,7 +1888,7 @@ static void draw_drawer_overlay(long long now)
         float isz = 27.0f;
         if (im) draw_app_icon(im, cx - isz * 0.5f, ry + 3.0f, isz, isz, 255);
         else gfx_rrect(cx - 13.5f, ry + 3.0f, 27.0f, 27.0f, 5.0f, C_HL, 255);
-        draw_text_fit_cy((int)cx, ry + 36.2f, app_display_name(a), 9.5f, 53.0f,
+        draw_text_fit_cy((int)cx, ry + 36.2f, app_display_name(a), UI_FS, 53.0f,
                          is_sel ? C_TEXT : C_DIM, 255, 1);
     }
 }
@@ -1892,20 +1899,20 @@ static void draw_app_menu(long long now)
     if (!g_app_menu_open || g_app_menu_app < 0 || g_app_menu_app >= g_app_n) return;
     gfx_blend_rect_rgb(0, 0, FB_W, FB_H, RGB565(3, 6, 12), 170);
     int n = app_menu_count();
-    float x = 64, w = 192, h = 35.0f + (float)n * 16.4f, y = 20.0f;
+    float x = 56, w = 208, h = 32.0f + (float)n * 18.0f, y = 22.0f;
     gfx_rrect(x, y, w, h, 11, C_CARD, 255);
     gfx_rrect_stroke(x + 0.5f, y + 0.5f, w - 1.0f, h - 1.0f, 10.5f, 1.2f, C_ACCENT, 230);
-    draw_text_fit_cy(160, y + 13.0f, app_display_name(&g_apps[g_app_menu_app]), 11.8f, w - 28, C_TEXT, 255, 1);
-    gfx_line(x + 10, y + 23.0f, x + w - 10, y + 23.0f, 1.0f, C_CARD_EDGE, 200);
+    draw_text_fit_cy(160, y + 15.0f, app_display_name(&g_apps[g_app_menu_app]), UI_FS, w - 24, C_TEXT, 255, 1);
+    gfx_line(x + 10, y + 26.0f, x + w - 10, y + 26.0f, 1.0f, C_CARD_EDGE, 200);
     for (int i = 0; i < n; i++) {
-        float ry = y + 27.0f + i * 16.4f;
+        float ry = y + 29.0f + i * 18.0f;
         int sel = (i == g_app_menu_sel);
         if (sel) {
-            gfx_rrect(x + 7, ry, w - 14, 14.6f, 5.0f, C_HL, 255);
-            gfx_rrect_stroke(x + 7.5f, ry + 0.5f, w - 15, 13.6f, 4.5f, 1.0f, C_ACCENT, 220);
+            gfx_rrect(x + 7, ry, w - 14, 16.4f, 5.0f, C_HL, 255);
+            gfx_rrect_stroke(x + 7.5f, ry + 0.5f, w - 15, 15.4f, 4.5f, 1.0f, C_ACCENT, 220);
         }
         uint16_t col = !app_menu_enabled(i) ? C_DIMMER : (sel ? C_TEXT : C_DIM);
-        draw_text_fit_cy(79, ry + 7.3f, app_menu_label(i), 10.8f, w - 36, col, 255, 0);
+        draw_text_fit_cy(72, ry + 8.2f, app_menu_label(i), UI_FS, w - 34, col, 255, 0);
     }
     Hint lh[] = { { IC_ARROW_UP, "", "" }, { IC_ARROW_DOWN, "", L("选择", "Select") } };
     Hint rh[] = { { 0, "OK", L("确认", "Confirm") }, { 0, "Esc", L("返回", "Back") } };
@@ -1918,7 +1925,7 @@ static void render_home(long long now)
     draw_bg();
     const char *bar_title = NULL;
     char qbuf[128];
-    if (g_move_mode) bar_title = L("移动位置", "Move Position");
+    if (g_move_mode) bar_title = L("移动位置", "Move");
     else if (g_drawer_open) bar_title = L("应用", "Apps");
     else if (g_bar_focus) {
         qs_value_label(g_bar_focus, qbuf, sizeof(qbuf));
@@ -2057,10 +2064,10 @@ static void render_home(long long now)
     if (n > 0 && !bar_mode) {
         const AppEntry *selapp = &g_apps[g_car_ids[g_home_sel]];
         const char *nm = app_display_name(selapp);
-        draw_text_fit_cy(160, 115.0f, nm, 16.0f, 300.0f, C_TEXT, 255, 1);
+        draw_text_fit_cy(160, 115.0f, nm, UI_FS, 300.0f, C_TEXT, 255, 1);
     } else if (n == 0 && !bar_mode) {
-        draw_text_cy(160, 64.0f, L("滑动窗口为空", "Carousel is empty"), 14.0f, C_DIM, 255, 1);
-        draw_text_fit_cy(160, 86.0f, L("按 Down 打开抽屉，按空格添加应用", "Press Down for drawers, press Space to add apps"), 10.0f, 292.0f, C_DIMMER, 255, 1);
+        draw_text_cy(160, 64.0f, L("滑动窗口为空", "Carousel is empty"), UI_FS, C_DIM, 255, 1);
+        draw_text_fit_cy(160, 86.0f, L("按 Down 开抽屉，空格添加应用", "Down: drawer · Space: add apps"), UI_FS, 292.0f, C_DIMMER, 255, 1);
     }
     /* dots */
     if (n > 1) {
@@ -2438,13 +2445,13 @@ static void build_info(int kind)
 static const char *info_title(int kind)
 {
     switch (kind) {
-    case INFO_BATTERY: return L("电池信息", "Battery Info");
-    case INFO_ETH: return L("以太网信息", "Ethernet Info");
-    case INFO_TIME: return L("日期与时间", "Date & Time");
+    case INFO_BATTERY: return L("电池信息", "Battery");
+    case INFO_ETH: return L("以太网信息", "Ethernet");
+    case INFO_TIME: return L("日期时间", "Date/Time");
     case INFO_STORAGE: return L("存储空间", "Storage");
-    case INFO_ABOUT: return L("关于与许可", "About & Licenses");
-    case INFO_DEVICE: return L("设备信息", "Device Info");
-    case INFO_USER: return L("用户信息", "User Info");
+    case INFO_ABOUT: return L("关于许可", "About");
+    case INFO_DEVICE: return L("设备信息", "Device");
+    case INFO_USER: return L("用户信息", "User");
     case INFO_ADB: return L("ADB 指南", "ADB Guide");
     }
     return L("信息", "Info");
@@ -2667,6 +2674,7 @@ static void open_time_set(long long now)
     Page p;
     memset(&p, 0, sizeof(p));
     p.kind = PAGE_TIMESET;
+    p.top = 0;
     push_page(&p);
     (void)now;
 }
@@ -2759,7 +2767,7 @@ static void do_item_action(int id, const ItemDef *it, long long now)
     switch (id) {
     case IT_WIFI_NETS: open_wifi(now); break;
     case IT_WIFI_HIDDEN:
-        open_text(TXT_HIDDEN_SSID, L("连接隐藏网络", "Join Hidden Network"),
+        open_text(TXT_HIDDEN_SSID, L("隐藏网络", "Hidden"),
                   L("网络名称 (SSID)", "Network name (SSID)"), "",
                   L("输入隐藏网络的名称", "Enter the hidden network name"), now);
         break;
@@ -2795,7 +2803,7 @@ static void item_enter(Page *p, long long now)
     case T_CHOICE: open_choice(p->cat, p->sel, now); break;
     case T_TEXT:
         if (it->id == IT_BT_ALIAS) {
-            open_text(TXT_BT_ALIAS, L("设备别名", "Device Alias"), L("蓝牙名称", "Bluetooth name"),
+            open_text(TXT_BT_ALIAS, L("蓝牙别名", "Alias"), L("蓝牙名称", "Bluetooth name"),
                       g_s.bt.alias, L("其他设备搜索时显示的名称", "Name shown to other devices"), now);
         }
         break;
@@ -3546,7 +3554,11 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
 
     case PAGE_INFO:
         if (up && p->top > 0) { p->top--; return 1; }
-        if (down) { int mt = g_info_n > UI_INFO_ROWS ? g_info_n - UI_INFO_ROWS : 0; if (p->top < mt) { p->top++; return 1; } }
+        if (down) {
+            int total = (p->info_kind == INFO_DEVICE) ? 9 : g_info_n;
+            int mt = total > UI_INFO_ROWS ? total - UI_INFO_ROWS : 0;
+            if (p->top < mt) { p->top++; return 1; }
+        }
         if (esc || back) { pop_page(); return 1; }
         return 0;
 
@@ -3575,7 +3587,7 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
             if (w->in_use) { toast_set(now, L("已连接到 %s", "Connected to %s"), w->ssid); return 1; }
             snprintf(g_pending_ssid, sizeof(g_pending_ssid), "%s", w->ssid);
             if (w->secure) {
-                open_text(TXT_WIFI_PASS, L("输入密码", "Enter Password"), w->ssid, "",
+                open_text(TXT_WIFI_PASS, L("输入密码", "Password"), w->ssid, "",
                           L("输入 Wi-Fi 密码后按 OK 连接", "Enter password and press OK"), now);
             } else {
                 char s2[64];
@@ -3608,8 +3620,18 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
         return 0;
 
     case PAGE_TIMESET:
-        if (up) { g_ts_field = g_ts_field > 0 ? g_ts_field - 1 : 4; return 1; }
-        if (down) { g_ts_field = g_ts_field < 4 ? g_ts_field + 1 : 0; return 1; }
+        if (up) {
+            if (g_ts_field > 0) g_ts_field--;
+            else { g_ts_field = 4; p->top = 5 > UI_ROWS ? 5 - UI_ROWS : 0; }
+            if (g_ts_field < p->top) p->top = g_ts_field;
+            return 1;
+        }
+        if (down) {
+            if (g_ts_field < 4) g_ts_field++;
+            else { g_ts_field = 0; p->top = 0; }
+            if (g_ts_field >= p->top + UI_ROWS) p->top = g_ts_field - UI_ROWS + 1;
+            return 1;
+        }
         if (left || right) {
             int dir = right ? 1 : -1;
             int v = g_ts_vals[g_ts_field];
@@ -3890,7 +3912,7 @@ int app_poll_ms(long long now)
 static void draw_toast(long long now)
 {
     if (!g_toast_until || now >= g_toast_until || !g_toast[0]) return;
-    float px = 11.5f;
+    float px = UI_FS;
     int tw = gfx_text_w(g_toast, px);
     int w = tw + 24;
     if (w > 312) w = 312;
@@ -3906,7 +3928,7 @@ static void draw_busy(long long now)
     (void)now;
     if (!g_busy) return;
     gfx_blend_rect_rgb(0, 0, FB_W, FB_H, RGB565(3, 6, 12), 150);
-    float px = 12.5f;
+    float px = UI_FS;
     int tw = gfx_text_w(g_busy, px);
     int w = tw + 44;
     if (w > 304) w = 304;
@@ -4085,7 +4107,7 @@ static void render_cats(long long now)
         }
         uint16_t ic = sel ? C_TEXT : C_DIM;
         gfx_icon(g_cats[idx].icon, 25.5f, cy, 8.4f, ic, sel ? 255 : 215);
-        draw_text_cy(35, cy, cfg_lang ? g_cats[idx].en : g_cats[idx].zh, 12.2f, sel ? C_TEXT : C_DIM, 255, 0);
+        draw_text_cy(35, cy, cfg_lang ? g_cats[idx].en : g_cats[idx].zh, UI_FS, sel ? C_TEXT : C_DIM, 255, 0);
         gfx_icon(IC_ARROW_RIGHT, 127.0f, cy, 5.0f, sel ? C_TEXT : C_DIMMER, sel ? 255 : 200);
     }
     if (CAT_COUNT > rows) {
@@ -4098,67 +4120,119 @@ static void render_cats(long long now)
     gfx_rrect(140, UI_CARD_Y, 176.0f, UI_CARD_H, 9, C_CARD, 255);
     gfx_rrect_stroke(140.5f, UI_CARD_Y + 0.5f, 175.0f, UI_CARD_H - 1, 8.5f, 1.0f, C_CARD_EDGE, 255);
     draw_pixel_cardputer(176, 31, 2);
-    char mem[80], ip[64];
-    if (cfg_lang) snprintf(mem, sizeof(mem), "%d MB · %d MB free", g_dev.mem_total_mb, g_dev.mem_avail_mb);
-    else snprintf(mem, sizeof(mem), "%d MB · 可用 %d MB", g_dev.mem_total_mb, g_dev.mem_avail_mb);
+    char model[64], mem[64], ip[64];
+    const char *mdl = g_dev.model;
+    if (strncmp(mdl, "M5Stack ", 8) == 0) mdl += 8;
+    snprintf(model, sizeof(model), "%s", mdl[0] ? mdl : "-");
+    if (g_dev.mem_total_mb > 0) snprintf(mem, sizeof(mem), "%d/%d MB", g_dev.mem_total_mb, g_dev.mem_avail_mb);
+    else snprintf(mem, sizeof(mem), "-");
     snprintf(ip, sizeof(ip), "%s", sys_ip_address());
     float ly = 85.5f;
-    draw_kv_cy(146.0f, ly,        L("型号", "Model"),  g_dev.model, 9.4f, 9.6f, 164.0f);
-    draw_kv_cy(146.0f, ly + 11.3f, "SoC",               g_dev.soc,   9.4f, 9.6f, 164.0f);
-    draw_kv_cy(146.0f, ly + 22.6f, L("内存", "Memory"), mem,         9.4f, 9.6f, 164.0f);
-    draw_kv_cy(146.0f, ly + 33.9f, L("系统", "System"), g_dev.os,   9.4f, 9.6f, 164.0f);
-    draw_kv_cy(146.0f, ly + 45.2f, "IP",                ip,          9.4f, 9.6f, 164.0f);
+    draw_kv_cy(146.0f, ly,         L("型号", "Model"),  model, UI_FS, UI_FS, 164.0f);
+    draw_kv_cy(146.0f, ly + 15.5f, "SoC",               g_dev.soc, UI_FS, UI_FS, 164.0f);
+    draw_kv_cy(146.0f, ly + 31.0f, L("内存", "Memory"), mem,   UI_FS, UI_FS, 164.0f);
+    draw_kv_cy(146.0f, ly + 46.5f, "IP",                ip,    UI_FS, UI_FS, 164.0f);
     Hint lh[] = { { IC_ARROW_UP, "", "" }, { IC_ARROW_DOWN, "", L("选择", "Select") } };
     Hint rh[] = { { 0, "OK", L("进入", "Open") }, { 0, "Esc", L("返回", "Back") } };
     draw_bottom(lh, 2, rh, 2);
 }
 
+static void compact_no_spaces(const char *in, char *out, size_t cap)
+{
+    size_t j = 0;
+    for (const char *p = in; *p && j + 1 < cap; p++)
+        if (*p != ' ' && *p != '\t') out[j++] = *p;
+    out[j] = 0;
+}
+
+static void compact_os_name(const char *in, char *out, size_t cap)
+{
+    size_t j = 0;
+    for (const char *p = in; *p && *p != '(' && j + 1 < cap; p++) out[j++] = *p;
+    while (j > 0 && out[j - 1] == ' ') j--;
+    out[j] = 0;
+    if (!out[0]) snprintf(out, cap, "%s", in);
+}
+
+static void compact_kernel_name(const char *in, char *out, size_t cap)
+{
+    const char *p = strstr(in, "+rpt-");
+    if (p) snprintf(out, cap, "%.*s+%.*s", (int)(p - in), in, (int)(strlen(p) - 5), p + 5);
+    else snprintf(out, cap, "%s", in);
+}
+
 static void render_device_page(long long now)
 {
+    char os_short[64], launch_short[64];
+    compact_os_name(g_dev.os, os_short, sizeof(os_short));
+    if (strncmp(g_dev.launcher, "Zero Launcher ", 14) == 0)
+        snprintf(launch_short, sizeof(launch_short), "Zero %s", g_dev.launcher + 14);
+    else snprintf(launch_short, sizeof(launch_short), "%s", g_dev.launcher);
     draw_bg();
-    draw_topbar(L("设备信息", "Device Info"), now);
-    /* left: pixel art card */
+    draw_topbar(L("设备信息", "Device"), now);
     gfx_rrect(4, UI_CARD_Y, 112.0f, UI_CARD_H, 9, C_CARD, 255);
     gfx_rrect_stroke(4.5f, UI_CARD_Y + 0.5f, 111.0f, UI_CARD_H - 1, 8.5f, 1.0f, C_CARD_EDGE, 255);
-    draw_pixel_cardputer(8, 33, 2);
-    draw_text_fit_cy(60, 89.5f, "Cardputer Zero", 12.5f, 104.0f, C_TEXT, 255, 1);
-    draw_text_fit_cy(60, 103.0f, g_dev.launcher, 10.0f, 104.0f, C_ACCENT, 255, 1);
-    draw_text_fit_cy(60, 116.0f, g_dev.os, 9.4f, 104.0f, C_DIM, 255, 1);
-    gfx_circle(48.0f, 130.0f, 2.0f, C_ACCENT, 255);
-    gfx_circle(60.0f, 130.0f, 2.0f, C_GREEN, 255);
-    gfx_circle(72.0f, 130.0f, 2.0f, C_YELLOW, 255);
-    /* right: machine details */
+    draw_pixel_cardputer(8, 31, 2);
+    draw_text_fit_cy(60, 87.0f, "Cardputer", UI_FS, 104.0f, C_TEXT, 255, 1);
+    draw_text_fit_cy(60, 102.0f, launch_short, UI_FS, 104.0f, C_ACCENT, 255, 1);
+    draw_text_fit_cy(60, 118.0f, os_short, UI_FS, 104.0f, C_DIM, 255, 1);
+    gfx_circle(48.0f, 134.0f, 2.0f, C_ACCENT, 255);
+    gfx_circle(60.0f, 134.0f, 2.0f, C_GREEN, 255);
+    gfx_circle(72.0f, 134.0f, 2.0f, C_YELLOW, 255);
     gfx_rrect(120, UI_CARD_Y, 196.0f, UI_CARD_H, 9, C_CARD, 255);
     gfx_rrect_stroke(120.5f, UI_CARD_Y + 0.5f, 195.0f, UI_CARD_H - 1, 8.5f, 1.0f, C_CARD_EDGE, 255);
     char used[32] = "-", total[32] = "-", avail[32] = "-", fs[32] = "";
     sys_storage_info(used, sizeof(used), total, sizeof(total), avail, sizeof(avail), fs, sizeof(fs));
-    char mem[96], store[128], bat[128];
+    char model[64], mem[64], store[96], u2[32], t2[32], kern_short[64], bat[96];
+    const char *mdl = g_dev.model;
+    if (strncmp(mdl, "M5Stack ", 8) == 0) mdl += 8;
+    snprintf(model, sizeof(model), "%s", mdl[0] ? mdl : "-");
+    if (g_dev.mem_total_mb > 0) snprintf(mem, sizeof(mem), "%d/%d MB", g_dev.mem_total_mb, g_dev.mem_avail_mb);
+    else snprintf(mem, sizeof(mem), "-");
+    compact_no_spaces(used, u2, sizeof(u2));
+    compact_no_spaces(total, t2, sizeof(t2));
+    snprintf(store, sizeof(store), "%s/%s", u2, t2);
+    compact_kernel_name(g_dev.kernel, kern_short, sizeof(kern_short));
     if (cfg_lang) {
-        if (g_dev.mem_total_mb > 0) snprintf(mem, sizeof(mem), "%d MB · %d MB free", g_dev.mem_total_mb, g_dev.mem_avail_mb);
-        else snprintf(mem, sizeof(mem), "-");
-        snprintf(store, sizeof(store), "%s / %s · %s free", used, total, avail);
-        const char *st = g_s.bat.charging ? "Charging" : (g_s.bat.full ? "Full" : "On battery");
-        snprintf(bat, sizeof(bat), "%d%% · %.2f V · %s", g_s.bat.pct, g_s.bat.voltage_mv / 1000.0, st);
+        const char *st = g_s.bat.charging ? "Chg" : (g_s.bat.full ? "Full" : "Bat");
+        snprintf(bat, sizeof(bat), "%d%% %.2fV %s", g_s.bat.pct, g_s.bat.voltage_mv / 1000.0, st);
     } else {
-        if (g_dev.mem_total_mb > 0) snprintf(mem, sizeof(mem), "%d MB · 可用 %d MB", g_dev.mem_total_mb, g_dev.mem_avail_mb);
-        else snprintf(mem, sizeof(mem), "-");
-        snprintf(store, sizeof(store), "%s / %s · 可用 %s", used, total, avail);
-        const char *st = g_s.bat.charging ? "充电中" : (g_s.bat.full ? "已充满" : "放电中");
-        snprintf(bat, sizeof(bat), "%d%% · %.2f V · %s", g_s.bat.pct, g_s.bat.voltage_mv / 1000.0, st);
+        const char *st = g_s.bat.charging ? "充电中" : (g_s.bat.full ? "已满" : "放电");
+        snprintf(bat, sizeof(bat), "%d%% %.2fV %s", g_s.bat.pct, g_s.bat.voltage_mv / 1000.0, st);
     }
     const char *labels[9] = {
         L("型号", "Model"), "SoC", L("内存", "Memory"), L("存储", "Storage"),
         L("系统", "System"), L("内核", "Kernel"), "IP", L("启动器", "Launcher"), L("电池", "Battery")
     };
-    const char *vals[9] = { g_dev.model, g_dev.soc, mem, store, g_dev.os, g_dev.kernel, sys_ip_address(), g_dev.launcher, bat };
-    for (int i = 0; i < 9; i++) {
-        draw_kv_cy(128.0f, 36.5f + i * 11.8f, labels[i], vals[i], 9.5f, 9.7f, 180.0f);
+    const char *vals[9] = { model, g_dev.soc, mem, store, os_short, kern_short, sys_ip_address(), launch_short, bat };
+    Page *p = top();
+    int rows = UI_INFO_ROWS;
+    int max_top = 9 > rows ? 9 - rows : 0;
+    if (p->top > max_top) p->top = max_top;
+    if (p->top < 0) p->top = 0;
+    float ipitch = g_ui_info_pitch;
+    if (ipitch > 19.5f) ipitch = 19.5f;
+    for (int r = 0; r < rows; r++) {
+        int i = p->top + r;
+        if (i >= 9) break;
+        draw_kv_cy(128.0f, 38.0f + r * ipitch, labels[i], vals[i], UI_FS, UI_FS, 182.0f);
     }
-    Hint rh[] = { { 0, "Esc", L("返回", "Back") } };
-    draw_bottom(NULL, 0, rh, 1);
+    if (max_top > 0) {
+        float th = 109.0f * rows / 9.0f;
+        float ty = 30.0f + (109.0f - th) * p->top / max_top;
+        gfx_rrect(311.8f, 30.0f, 2.2f, 109.0f, 1.1f, C_FAINT, 255);
+        gfx_rrect(311.8f, ty, 2.2f, th, 1.1f, C_DIM, 220);
+    }
+    if (max_top > 0) {
+        Hint lh[] = { { IC_ARROW_UP, "", "" }, { IC_ARROW_DOWN, "", L("翻页", "Scroll") } };
+        Hint rh[] = { { 0, "Esc", L("返回", "Back") } };
+        draw_bottom(lh, 2, rh, 1);
+    } else {
+        Hint rh[] = { { 0, "Esc", L("返回", "Back") } };
+        draw_bottom(NULL, 0, rh, 1);
+    }
 }
 
-/* ---- items ---- */
 static void item_display_value(int cat, const ItemDef *it, char *out, size_t n)
 {
     (void)cat;
@@ -4180,6 +4254,32 @@ static void item_display_value(int cat, const ItemDef *it, char *out, size_t n)
         if (it->id == IT_BT_ALIAS) snprintf(out, n, "%s", g_s.bt.alias[0] ? g_s.bt.alias : "-");
         break;
     default: break;
+    }
+}
+
+static const char *item_top_title(const ItemDef *it)
+{
+    switch (it->id) {
+    case IT_WIFI_HIDDEN: return L("隐藏网络", "Hidden");
+    case IT_ETH_EN: return L("有线网络", "Ethernet");
+    case IT_BT_POWER: return L("蓝牙", "Bluetooth");
+    case IT_BT_DISC: return L("可被发现", "Visible");
+    case IT_BT_NAMED: return L("仅已命名", "Named Only");
+    case IT_BT_PAIRED: return L("已配对", "Paired");
+    case IT_KB_EXT: return L("外接键盘", "Ext KB");
+    case IT_EXT5V: return L("Ext 5V", "Ext 5V");
+    case IT_GROVE5V: return L("Grove 5V", "Grove 5V");
+    case IT_BAT_INFO: return L("电池信息", "Battery");
+    case IT_USER_INFO: return L("账号信息", "Account");
+    case IT_TIME_INFO: return L("日期时间", "Date/Time");
+    case IT_NTP: return L("网络时间", "Network");
+    case IT_TIME_MANUAL: return L("设置时间", "Set Time");
+    case IT_DEVICE: return L("设备信息", "Device");
+    case IT_ABOUT: return L("关于许可", "About");
+    case IT_TAB_TOPBAR: return L("Tab 顶栏", "Tab Topbar");
+    case IT_DARKTIME: return L("自动熄屏", "Screen Off");
+    case IT_KEYSOUND: return L("按键音效", "Key Sounds");
+    default: return cfg_lang ? it->en : it->zh;
     }
 }
 
@@ -4213,7 +4313,7 @@ static void render_items(long long now)
         }
         const char *label = cfg_lang ? it->en : it->zh;
         uint16_t lcol = sel ? C_TEXT : C_DIM;
-        draw_text_fit_cy(20, cy, label, 13.2f, 150.0f, lcol, 255, 0);
+        draw_text_fit_cy(20, cy, label, UI_FS, 150.0f, lcol, 255, 0);
         char val[80];
         item_display_value(p->cat, it, val, sizeof(val));
         if (it->type == T_SLIDER) {
@@ -4230,20 +4330,20 @@ static void render_items(long long now)
             gfx_circle(kx, cy, 5.4f, RGB565(10, 18, 31), 220);
             gfx_circle(kx, cy, 4.8f, C_TEXT, 255);
             if (sel) gfx_circle_stroke(kx, cy, 5.8f, 1.2f, C_ACCENT, 255);
-            draw_text_fit_cy(304, cy, val, 13.2f, 44.0f, sel ? C_TEXT : C_DIM, 255, 2);
+            draw_text_fit_cy(304, cy, val, UI_FS, 44.0f, sel ? C_TEXT : C_DIM, 255, 2);
         } else if (it->type == T_TOGGLE) {
             int on = item_toggle_get(it->id);
-            draw_text_fit_cy(274, cy, val, 13.2f, 60.0f, sel ? C_TEXT : C_DIM, 255, 2);
+            draw_text_fit_cy(274, cy, val, UI_FS, 60.0f, sel ? C_TEXT : C_DIM, 255, 2);
             float px0 = 282.0f, pw = 24.0f, ph = 14.0f;
             gfx_rrect(px0, cy - ph * 0.5f, pw, ph, ph * 0.5f, on ? C_ACCENT : RGB565(33, 49, 75), 255);
             if (!on) gfx_rrect_stroke(px0 + 0.5f, cy - ph * 0.5f + 0.5f, pw - 1, ph - 1, ph * 0.5f - 0.5f, 1.0f, C_CARD_EDGE, 255);
             float kx = on ? px0 + pw - 7.0f : px0 + 7.0f;
             gfx_circle(kx, cy, 5.3f, on ? C_TEXT : C_DIM, 255);
         } else if (it->type == T_TEXT) {
-            draw_text_fit_cy(292, cy, val, 13.2f, 105.0f, sel ? C_TEXT : C_DIM, 255, 2);
+            draw_text_fit_cy(292, cy, val, UI_FS, 105.0f, sel ? C_TEXT : C_DIM, 255, 2);
             gfx_icon(IC_ARROW_RIGHT, 304.0f, cy, 4.8f, C_DIMMER, 255);
         } else if (it->type == T_CHOICE) {
-            draw_text_fit_cy(292, cy, val, 13.2f, 118.0f, sel ? C_TEXT : C_DIM, 255, 2);
+            draw_text_fit_cy(292, cy, val, UI_FS, 118.0f, sel ? C_TEXT : C_DIM, 255, 2);
             gfx_icon(IC_ARROW_RIGHT, 304.0f, cy, 4.8f, C_DIMMER, 255);
         } else {
             gfx_icon(IC_ARROW_RIGHT, 304.0f, cy, 5.0f, C_DIMMER, 255);
@@ -4268,7 +4368,7 @@ static void render_choice(long long now)
     Page *p = top();
     if (p->cat < 0 || p->cat >= CAT_COUNT) return;
     const ItemDef *it = &g_cat_items[p->cat].items[p->item_idx];
-    draw_topbar(cfg_lang ? it->en : it->zh, now);
+    draw_topbar(item_top_title(it), now);
     gfx_rrect(UI_CARD_X, UI_CARD_Y, UI_CARD_W, UI_CARD_H, 9, C_CARD, 255);
     gfx_rrect_stroke(UI_CARD_X + 0.5f, UI_CARD_Y + 0.5f, UI_CARD_W - 1, UI_CARD_H - 1, 8.5f, 1.0f, C_CARD_EDGE, 255);
     int cnt = item_choice_count(it->id);
@@ -4290,7 +4390,7 @@ static void render_choice(long long now)
             gfx_rrect(10.5f, cy - 6.2f, 2.8f, 12.4f, 1.4f, C_ACCENT, 255);
         }
         const char *lab = item_choice_label(it->id, idx, 0);
-        draw_text_fit_cy(24, cy, lab, 13.2f, 250.0f, sel ? C_TEXT : C_DIM, 255, 0);
+        draw_text_fit_cy(24, cy, lab, UI_FS, 250.0f, sel ? C_TEXT : C_DIM, 255, 0);
         if (idx == cur) gfx_icon(IC_CHECK, 303.0f, cy, 6.0f, sel ? C_ACCENT : C_DIM, 255);
     }
     if (cnt > rows) {
@@ -4312,7 +4412,7 @@ static void render_text(long long now)
     draw_topbar(g_text_title, now);
     gfx_rrect(UI_CARD_X, UI_CARD_Y, UI_CARD_W, UI_CARD_H, 9, C_CARD, 255);
     gfx_rrect_stroke(UI_CARD_X + 0.5f, UI_CARD_Y + 0.5f, UI_CARD_W - 1, UI_CARD_H - 1, 8.5f, 1.0f, C_CARD_EDGE, 255);
-    draw_text_fit_cy(20, 42.0f, g_text_label, 12.2f, 284.0f, C_DIM, 255, 0);
+    draw_text_fit_cy(20, 42.0f, g_text_label, UI_FS, 284.0f, C_DIM, 255, 0);
     /* input box */
     gfx_rrect(16, 53, 288, 40, 8, RGB565(14, 25, 42), 255);
     gfx_rrect_stroke(16.5f, 53.5f, 287.0f, 39.0f, 7.5f, 1.5f, C_HL_EDGE, 235);
@@ -4327,21 +4427,21 @@ static void render_text(long long now)
     }
     float cy = 73.0f;
     if (g_text_len == 0) {
-        draw_text_cy(28, cy, masked ? L("请输入密码", "Enter password") : L("请输入", "Type here"), 13.0f, C_DIMMER, 255, 0);
+        draw_text_cy(28, cy, masked ? L("请输入密码", "Enter password") : L("请输入", "Type here"), UI_FS, C_DIMMER, 255, 0);
     } else {
-        draw_text_fit_cy(28, cy, show, 15.0f, 264.0f, C_TEXT, 255, 0);
+        draw_text_fit_cy(28, cy, show, UI_FS, 264.0f, C_TEXT, 255, 0);
     }
     int tw = gfx_text_w(show, 15.0f);
     if (tw > 264) tw = 264;
     if (g_text_blink) {
         gfx_rrect((float)(28 + tw + 1), 63.0f, 1.8f, 20.0f, 0.9f, C_ACCENT, 255);
     }
-    draw_text_fit_cy(20, 108.0f, g_text_hint, 11.0f, 284.0f, C_DIMMER, 255, 0);
+    draw_text_fit_cy(20, 108.0f, g_text_hint, UI_FS, 284.0f, C_DIMMER, 255, 0);
     /* character count for non-password */
     if (!masked) {
         char cc[32];
         snprintf(cc, sizeof(cc), "%d/%d", g_text_len, (int)sizeof(g_text_buf) - 2);
-        draw_text_cy(304, 130.0f, cc, 10.0f, C_DIMMER, 255, 2);
+        draw_text_cy(304, 130.0f, cc, UI_FS, C_DIMMER, 255, 2);
     }
     Hint lh[] = { { 0, "Esc", L("取消", "Cancel") } };
     Hint rh[] = { { 0, "OK", L("确认", "Confirm") } };
@@ -4364,8 +4464,8 @@ static void render_info(long long now)
     for (int r = 0; r < rows; r++) {
         int idx = p->top + r;
         if (idx >= g_info_n) break;
-        float cy = 39.0f + r * 16.2f;
-        draw_text_fit_cy(18, cy, g_info[idx], 11.2f, 280.0f, idx == 0 ? C_TEXT : RGB565(206, 218, 234), 255, 0);
+        float cy = 39.0f + r * g_ui_info_pitch;
+        draw_text_fit_cy(18, cy, g_info[idx], UI_FS, 280.0f, idx == 0 ? C_TEXT : RGB565(206, 218, 234), 255, 0);
     }
     if (g_info_n > rows) {
         float th = 109.0f * rows / g_info_n;
@@ -4394,50 +4494,50 @@ static void draw_signal_bars(float right_x, float cy, int signal)
 static void render_wifi(long long now)
 {
     draw_bg();
-    draw_topbar(L("Wi-Fi 网络", "Wi-Fi Networks"), now);
-    Page *p = top();
-    gfx_rrect(6, 23, 308, 125, 8, C_CARD, 255);
-    gfx_rrect_stroke(6.5f, 23.5f, 307.0f, 124.0f, 7.5f, 1.0f, C_CARD_EDGE, 255);
+    draw_topbar(L("Wi-Fi 网络", "Wi-Fi"), now);
+    gfx_rrect(UI_CARD_X, UI_CARD_Y, UI_CARD_W, UI_CARD_H, 9, C_CARD, 255);
+    gfx_rrect_stroke(UI_CARD_X + 0.5f, UI_CARD_Y + 0.5f, UI_CARD_W - 1, UI_CARD_H - 1, 8.5f, 1.0f, C_CARD_EDGE, 255);
     if (!g_s.wifi_en) {
-        gfx_icon(IC_WIFI, 160.0f, 66.0f, 15.0f, C_DIMMER, 255);
-        draw_text_cy(160, 94.0f, L("Wi-Fi 已关闭", "Wi-Fi is off"), 11.0f, C_DIM, 255, 1);
-        draw_text_cy(160, 110.0f, L("请先在 设置 → Wi-Fi 中启用", "Enable Wi-Fi in Settings first"), 9.2f, C_DIMMER, 255, 1);
+        gfx_icon(IC_WIFI, 160.0f, 63.0f, 16.0f, C_DIMMER, 255);
+        draw_text_cy(160, 93.0f, L("Wi-Fi 已关闭", "Wi-Fi is off"), UI_FS, C_DIM, 255, 1);
+        draw_text_fit_cy(160, 112.0f, L("请先在 设置 → Wi-Fi 中启用", "Enable Wi-Fi in Settings first"), UI_FS, 280.0f, C_DIMMER, 255, 1);
         Hint rh[] = { { 0, "Esc", L("返回", "Back") } };
         draw_bottom(NULL, 0, rh, 1);
         draw_toast(now);
         return;
     }
-    if (g_wifi_n == 0) {
-        const char *msg = g_wifi_pending ? L("正在扫描…", "Scanning…") : L("未发现网络", "No networks found");
-        draw_text_cy(160, 82.0f, msg, 10.5f, C_DIM, 255, 1);
-    }
-    int rows = 6;
+    const int rows = UI_ROWS;
     if (g_wifi_sel < g_wifi_top) g_wifi_top = g_wifi_sel;
     if (g_wifi_sel >= g_wifi_top + rows) g_wifi_top = g_wifi_sel - rows + 1;
     if (g_wifi_top > g_wifi_n - rows) g_wifi_top = g_wifi_n - rows;
     if (g_wifi_top < 0) g_wifi_top = 0;
+    if (g_wifi_n == 0) {
+        if (g_wifi_pending) gfx_icon(IC_WIFI, 160.0f, 68.0f, 13.0f, C_ACCENT, 255);
+        const char *msg = g_wifi_pending ? L("正在扫描…", "Scanning…") : L("未发现网络", "No networks found");
+        draw_text_cy(160, 96.0f, msg, UI_FS, C_DIM, 255, 1);
+    }
     for (int r = 0; r < rows; r++) {
         int idx = g_wifi_top + r;
         if (idx >= g_wifi_n) break;
         WifiNet *w = &g_wifi[idx];
-        int ry = 28 + r * 18;
-        float cy = ry + 8.5f;
+        float ry = UI_LIST_Y + r * UI_ROW_H;
+        float cy = ry + 10.2f;
         int sel = (idx == g_wifi_sel);
         if (sel) {
-            gfx_rrect(9, (float)ry, 302, 17, 6, C_HL, 255);
-            gfx_rrect_stroke(9.5f, ry + 0.5f, 301, 16, 5.5f, 1.0f, C_HL_EDGE, 190);
-            gfx_rrect(12.0f, cy - 5.0f, 2.2f, 10.0f, 1.1f, C_ACCENT, 255);
+            gfx_rrect(7.0f, ry, 306.0f, UI_SEL_H, 6.8f, C_HL, 255);
+            gfx_rrect_stroke(7.5f, ry + 0.5f, 305.0f, UI_SEL_H - 1, 6.3f, 1.0f, C_HL_EDGE, 190);
+            gfx_rrect(10.5f, cy - 6.2f, 2.8f, 12.4f, 1.4f, C_ACCENT, 255);
         }
-        draw_text_fit_cy(21, cy, w->ssid, 10.5f, 214.0f, sel ? C_TEXT : C_DIM, 255, 0);
-        draw_signal_bars(276.0f, cy, w->signal);
-        if (w->secure) gfx_icon(IC_LOCK, 288.0f, cy, 4.8f, sel ? C_DIM : C_DIMMER, 255);
-        if (w->in_use) gfx_icon(IC_CHECK, 299.0f, cy, 4.8f, C_ACCENT, 255);
+        draw_text_fit_cy(21, cy, w->ssid, UI_FS, 232.0f, sel ? C_TEXT : C_DIM, 255, 0);
+        draw_signal_bars(279.0f, cy, w->signal);
+        if (w->secure) gfx_icon(IC_LOCK, 290.0f, cy, 5.3f, sel ? C_DIM : C_DIMMER, 255);
+        if (w->in_use) gfx_icon(IC_CHECK, 303.0f, cy, 5.4f, C_ACCENT, 255);
     }
     if (g_wifi_n > rows) {
-        float th = 113.0f * rows / g_wifi_n;
-        float ty = 27.0f + (113.0f - th) * g_wifi_top / (g_wifi_n - rows);
-        gfx_rrect(311.0f, 27, 2.4f, 113, 1.2f, C_FAINT, 255);
-        gfx_rrect(311.0f, ty, 2.4f, th, 1.2f, C_DIM, 220);
+        float th = 109.0f * rows / g_wifi_n;
+        float ty = 30.0f + (109.0f - th) * g_wifi_top / (g_wifi_n - rows);
+        gfx_rrect(312.2f, 30.0f, 2.2f, 109.0f, 1.1f, C_FAINT, 255);
+        gfx_rrect(312.2f, ty, 2.2f, th, 1.1f, C_DIM, 220);
     }
     Hint lh[] = { { IC_ARROW_UP, "", "" }, { IC_ARROW_DOWN, "", L("选择", "Select") } };
     Hint rh[] = { { 0, "OK", L("连接", "Connect") }, { 0, "Esc", L("返回", "Back") } };
@@ -4448,11 +4548,11 @@ static void render_wifi(long long now)
 static void render_bt(long long now)
 {
     draw_bg();
-    draw_topbar(g_bt_mode ? L("扫描到的设备", "Devices Found") : L("已配对设备", "Paired Devices"), now);
+    draw_topbar(g_bt_mode ? L("扫描设备", "Scan") : L("已配对", "Paired"), now);
     gfx_rrect(UI_CARD_X, UI_CARD_Y, UI_CARD_W, UI_CARD_H, 9, C_CARD, 255);
     gfx_rrect_stroke(UI_CARD_X + 0.5f, UI_CARD_Y + 0.5f, UI_CARD_W - 1, UI_CARD_H - 1, 8.5f, 1.0f, C_CARD_EDGE, 255);
     if (g_bt_n == 0) {
-        draw_text_cy(160, 85.0f, L("未发现蓝牙设备", "No Bluetooth devices found"), 13.0f, C_DIM, 255, 1);
+        draw_text_cy(160, 85.0f, L("未发现蓝牙设备", "No Bluetooth devices found"), UI_FS, C_DIM, 255, 1);
     }
     const int rows = UI_ROWS;
     if (g_bt_sel < g_bt_top) g_bt_top = g_bt_sel;
@@ -4472,11 +4572,11 @@ static void render_bt(long long now)
             gfx_rrect(10.5f, cy - 6.2f, 2.8f, 12.4f, 1.4f, C_ACCENT, 255);
         }
         gfx_icon(IC_BLUETOOTH, 23.0f, cy, 5.2f, sel ? C_ACCENT : C_DIMMER, 255);
-        draw_text_fit_cy(34, cy, d->name, 13.0f, 180.0f, sel ? C_TEXT : C_DIM, 255, 0);
+        draw_text_fit_cy(34, cy, d->name, UI_FS, 126.0f, sel ? C_TEXT : C_DIM, 255, 0);
         if (idx == g_bt_connected_idx)
             gfx_icon(IC_CHECK, 301.5f, cy, 5.6f, C_ACCENT, 255);
         else
-            draw_text_cy(300, cy, d->mac, 8.6f, C_DIMMER, 255, 2);
+            draw_text_cy(300, cy, d->mac, UI_FS, C_DIMMER, 255, 2);
     }
     if (g_bt_n > rows) {
         float th = 109.0f * rows / g_bt_n;
@@ -4494,13 +4594,21 @@ static void render_timeset(long long now)
 {
     (void)now;
     draw_bg();
-    draw_topbar(L("手动设置时间", "Set Time"), now);
+    draw_topbar(L("设置时间", "Set Time"), now);
     gfx_rrect(UI_CARD_X, UI_CARD_Y, UI_CARD_W, UI_CARD_H, 9, C_CARD, 255);
     gfx_rrect_stroke(UI_CARD_X + 0.5f, UI_CARD_Y + 0.5f, UI_CARD_W - 1, UI_CARD_H - 1, 8.5f, 1.0f, C_CARD_EDGE, 255);
     const char *labs_zh[] = { "年", "月", "日", "时", "分" };
     const char *labs_en[] = { "Year", "Month", "Day", "Hour", "Minute" };
-    for (int i = 0; i < 5; i++) {
-        float ry = UI_LIST_Y + i * UI_ROW_H;
+    Page *p = top();
+    int rows = UI_ROWS;
+    if (g_ts_field < p->top) p->top = g_ts_field;
+    if (g_ts_field >= p->top + rows) p->top = g_ts_field - rows + 1;
+    if (p->top > 5 - rows) p->top = 5 - rows;
+    if (p->top < 0) p->top = 0;
+    for (int r = 0; r < rows; r++) {
+        int i = p->top + r;
+        if (i >= 5) break;
+        float ry = UI_LIST_Y + r * UI_ROW_H;
         float cy = ry + 10.2f;
         int sel = (i == g_ts_field);
         if (sel) {
@@ -4508,15 +4616,21 @@ static void render_timeset(long long now)
             gfx_rrect_stroke(7.5f, ry + 0.5f, 305.0f, UI_SEL_H - 1, 6.3f, 1.0f, C_HL_EDGE, 190);
             gfx_rrect(10.5f, cy - 6.2f, 2.8f, 12.4f, 1.4f, C_ACCENT, 255);
         }
-        draw_text_cy(22, cy, cfg_lang ? labs_en[i] : labs_zh[i], 13.2f, sel ? C_TEXT : C_DIM, 255, 0);
+        draw_text_cy(22, cy, cfg_lang ? labs_en[i] : labs_zh[i], UI_FS, sel ? C_TEXT : C_DIM, 255, 0);
         char val[16];
         if (i == 0) snprintf(val, sizeof(val), "%04d", g_ts_vals[i]);
         else snprintf(val, sizeof(val), "%02d", g_ts_vals[i]);
-        draw_text_cy(306, cy, val, 14.0f, sel ? C_ACCENT : C_TEXT, 255, 2);
+        draw_text_cy(306, cy, val, UI_FS, sel ? C_ACCENT : C_TEXT, 255, 2);
         if (sel) {
             gfx_icon(IC_ARROW_LEFT, 240.0f, cy, 4.8f, C_DIM, 255);
             gfx_icon(IC_ARROW_RIGHT, 264.0f, cy, 4.8f, C_DIM, 255);
         }
+    }
+    if (5 > rows) {
+        float th = 109.0f * rows / 5.0f;
+        float ty = 30.0f + (109.0f - th) * p->top / (5 - rows);
+        gfx_rrect(312.2f, 30.0f, 2.2f, 109.0f, 1.1f, C_FAINT, 255);
+        gfx_rrect(312.2f, ty, 2.2f, th, 1.1f, C_DIM, 220);
     }
     Hint lh[] = { { IC_ARROW_UP, "", "" }, { IC_ARROW_DOWN, "", L("选择", "Field") }, { IC_ARROW_LEFT, "", "" }, { IC_ARROW_RIGHT, "", L("调整", "Adjust") } };
     Hint rh[] = { { 0, "OK", L("下一步", "Next") }, { 0, "Esc", L("返回", "Back") } };
@@ -4542,8 +4656,8 @@ static void render_confirm(long long now)
     const char *msg = is_time ? tmsg
                       : (is_reboot ? L("设备将立即重启。", "The device will restart now.")
                                    : L("设备将立即关机，需重新开机。", "The device will power off now."));
-    draw_text_fit_cy(160, 68.0f, title, 14.0f, 236.0f, C_TEXT, 255, 1);
-    draw_text_fit_cy(160, 84.0f, msg, is_time ? 11.5f : 10.5f, 236.0f, C_DIM, 255, 1);
+    draw_text_fit_cy(160, 68.0f, title, UI_FS, 236.0f, C_TEXT, 255, 1);
+    draw_text_fit_cy(160, 84.0f, msg, UI_FS, 236.0f, C_DIM, 255, 1);
     const char *bl = is_time ? L("否", "No") : L("取消", "Cancel");
     const char *br = is_time ? L("是", "Yes") : (is_reboot ? L("重启", "Reboot") : L("关机", "Power Off"));
     float bw = 104.0f, bh = 28.0f;
@@ -4552,12 +4666,12 @@ static void render_confirm(long long now)
     /* cancel */
     gfx_rrect(bx0, by, bw, bh, 8, p->sel == 0 ? C_HL : RGB565(16, 27, 45), 255);
     gfx_rrect_stroke(bx0 + 0.5f, by + 0.5f, bw - 1, bh - 1, 7.5f, 1.2f, p->sel == 0 ? C_HL_EDGE : C_CARD_EDGE, 255);
-    draw_text_cy((int)(bx0 + bw * 0.5f), by + bh * 0.5f, bl, 12.5f, C_TEXT, 255, 1);
+    draw_text_cy((int)(bx0 + bw * 0.5f), by + bh * 0.5f, bl, UI_FS, C_TEXT, 255, 1);
     /* confirm */
     uint16_t cfill = (is_time || is_reboot) ? C_ACCENT : RGB565(186, 63, 73);
     gfx_rrect(bx1, by, bw, bh, 8, p->sel == 1 ? cfill : RGB565(16, 27, 45), 255);
     gfx_rrect_stroke(bx1 + 0.5f, by + 0.5f, bw - 1, bh - 1, 7.5f, 1.2f, p->sel == 1 ? cfill : C_CARD_EDGE, 255);
-    draw_text_cy((int)(bx1 + bw * 0.5f), by + bh * 0.5f, br, 12.5f, C_TEXT, 255, 1);
+    draw_text_cy((int)(bx1 + bw * 0.5f), by + bh * 0.5f, br, UI_FS, C_TEXT, 255, 1);
     Hint lh[] = { { IC_ARROW_LEFT, "", "" }, { IC_ARROW_RIGHT, "", L("选择", "Select") } };
     Hint rh[] = { { 0, "OK", L("确定", "OK") }, { 0, "Esc", L("取消", "Cancel") } };
     draw_bottom(lh, 2, rh, 2);
@@ -4584,11 +4698,11 @@ static void render_lock(long long now)
     } else {
         snprintf(date, sizeof(date), "%d年%d月%d日 星期%s", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, wd_zh[tm.tm_wday % 7]);
     }
-    draw_text_cy(160, 93.0f, date, 12.0f, C_DIM, 255, 1);
+    draw_text_cy(160, 93.0f, date, UI_FS, C_DIM, 255, 1);
     if (g_lock_awake) {
-        draw_text_cy(160, 130.0f, L("按 OK 解锁", "Press OK to unlock"), 11.5f, C_ACCENT, 255, 1);
+        draw_text_cy(160, 130.0f, L("按 OK 解锁", "Press OK to unlock"), UI_FS, C_ACCENT, 255, 1);
     }
-    draw_text_cy(160, 155.0f, "ZERO", 10.5f, C_YELLOW, 180, 1);
+    draw_text_cy(160, 155.0f, "ZERO", UI_FS, C_YELLOW, 180, 1);
 }
 
 /* ---- embedded terminal ---- */
@@ -4640,9 +4754,13 @@ static void render_term(long long now)
     gfx_rrect(4, 27, 312, 115, 9, tbg, 255);
     gfx_rrect_stroke(4.5f, 27.5f, 311.0f, 114.0f, 8.5f, 1.0f, C_CARD_EDGE, 180);
 
-    const float x0 = 16.0f, y0 = 32.0f, cw = 6.0f, lh = 15.0f;
+    /* Keep terminal text aligned with the unified UI size at common scales,
+     * while capping it where the 38-column grid would no longer fit. */
     float saved_scale = g_ui_scale;
-    gfx_set_text_scale(1.0f);
+    float term_scale = g_ui_scale < 1.23f ? g_ui_scale : 1.23f;
+    gfx_set_text_scale(term_scale);
+    const float x0 = 4.0f, y0 = 31.0f, lh = 15.5f;
+    const float cw = gfx_text_w("0", UI_FS);
     for (int r = 0; r < TERM_ROWS; r++) {
         const TermCell *row = term_view_row(&g_term, r);
         float ry = y0 + r * lh;
@@ -4671,24 +4789,24 @@ static void render_term(long long now)
                 int n = term_utf8_enc(cp, ub);
                 ub[n] = 0;
                 uint8_t alpha = (attr & TERM_ATTR_FAINT) ? 190 : 255;
-                gfx_text((int)(x0 + c * cw), (int)(ry + 1.0f), ub, 12.0f, fg, alpha, 0);
+                gfx_text((int)(x0 + c * cw), (int)(ry + 1.0f), ub, UI_FS, fg, alpha, 0);
             }
             if (attr & TERM_ATTR_UNDERLINE)
-                gfx_fill_rect(x0 + c * cw, ry + 13.0f, cw, 1.0f, fg);
+                gfx_fill_rect(x0 + c * cw, ry + 14.5f, cw, 1.0f, fg);
         }
     }
     gfx_set_text_scale(saved_scale);
 
     if (g_term.hist_n > 0) {
-        float track_x = 307.0f, track_y = 32.0f, track_h = 105.0f;
-        gfx_rrect(track_x, track_y, 3.0f, track_h, 1.5f, gfx_dim(C_CARD_EDGE, 180), 255);
+        float track_x = 312.4f, track_y = 32.0f, track_h = 105.0f;
+        gfx_rrect(track_x, track_y, 2.0f, track_h, 1.0f, gfx_dim(C_CARD_EDGE, 180), 255);
         int total = g_term.hist_n + TERM_ROWS;
         float th = track_h * (float)TERM_ROWS / (float)(total > 0 ? total : 1);
         if (th < 8.0f) th = 8.0f;
         float max_off = (float)g_term.hist_n;
         float pos = max_off > 0 ? (float)g_term.view_off / max_off : 0.0f;
         float ty = track_y + (track_h - th) * (1.0f - pos);
-        gfx_rrect(track_x, ty, 3.0f, th, 1.5f, C_ACCENT, 255);
+        gfx_rrect(track_x, ty, 2.0f, th, 1.0f, C_ACCENT, 255);
     }
 
     Hint lhints[] = { { 0, L("PgUp/Dn", "PgUp/Dn"), L("滚动", "Scroll") } };
@@ -4870,7 +4988,7 @@ int app_sim_screen(const char *name)
     if (!strcmp(name, "wifipass")) {
         Page p = {0}; p.kind = PAGE_WIFI; push_page(&p);
         g_wifi_sel = 0; wifi_reload();
-        open_text(TXT_WIFI_PASS, L("输入密码", "Enter Password"), "BM_WIFI_2.4G", "abcd", L("输入 Wi-Fi 密码后按 OK 连接", "Enter password and press OK"), now);
+        open_text(TXT_WIFI_PASS, L("输入密码", "Password"), "BM_WIFI_2.4G", "abcd", L("输入 Wi-Fi 密码后按 OK 连接", "Enter password and press OK"), now);
         return 1;
     }
     if (!strcmp(name, "bt")) {
@@ -4926,7 +5044,7 @@ int app_sim_screen(const char *name)
     }
     if (!strcmp(name, "confirm")) { open_confirm(CA_REBOOT); return 1; }
     if (!strcmp(name, "text")) {
-        open_text(TXT_BT_ALIAS, L("设备别名", "Device Alias"), L("蓝牙名称", "Bluetooth name"), "M5Zero", L("其他设备搜索时显示的名称", "Name shown to other devices"), now);
+        open_text(TXT_BT_ALIAS, L("蓝牙别名", "Alias"), L("蓝牙名称", "Bluetooth name"), "M5Zero", L("其他设备搜索时显示的名称", "Name shown to other devices"), now);
         return 1;
     }
     if (!strcmp(name, "ethinfo")) { open_info(INFO_ETH, now); return 1; }
