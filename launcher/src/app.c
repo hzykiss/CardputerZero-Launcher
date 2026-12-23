@@ -346,25 +346,20 @@ static const char *lang_opt(int i, int shortform)
 }
 static const char *font_opt(int i, int shortform)
 {
-    static const char *zh[] = { "阿里普惠体", "思源黑体", "思源宋体", "清晰无衬线", "等宽代码", "像素字体", "像素等宽", "文楷" };
-    static const char *en[] = { "Alibaba Sans", "Noto Sans CJK", "Noto Serif CJK", "DejaVu Sans", "JetBrains Mono", "Pixel UI", "Pixel Mono", "WenKai" };
+    if (i < 0 || i >= g_font_profile_count) i = 0;
     (void)shortform;
-    if (i < 0 || i > 7) i = 0;
-    return cfg_lang ? en[i] : zh[i];
+    return cfg_lang ? g_font_profiles[i].en : g_font_profiles[i].zh;
+}
+
+static int font_recommended_scale(int idx)
+{
+    if (idx < 0 || idx >= g_font_profile_count) idx = CFG_FONT_DEFAULT;
+    int sc = clampi(g_font_profiles[idx].default_scale, 100, 300);
+    return (sc / 5) * 5;
 }
 
 static int font_try_load(int idx)
 {
-    static const char *files[] = {
-        "AlibabaPuHuiTi-3-55-Regular.ttf",
-        "NotoSansCJK-Regular.ttc",
-        "NotoSerifCJK-Regular.ttc",
-        "DejaVuSans.ttf",
-        "JetBrainsMono-Regular.ttf",
-        "RGLauncherUI-Pixel.ttf",
-        "RGLauncherUI-PixelMono.ttf",
-        "RGLauncherUI-Kai.ttf",
-    };
     static const char *dirs[] = {
         "share/font/",
         "/usr/share/fonts/noto-cjk/",
@@ -374,11 +369,12 @@ static int font_try_load(int idx)
         "/usr/share/fonts/TTF/",
         "/usr/share/fonts/truetype/droid/",
     };
-    if (idx < 0 || idx > 7) return -1;
+    if (idx < 0 || idx >= g_font_profile_count) return -1;
+    const char *file = g_font_profiles[idx].file;
     char path[700];
     for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
-        if (dirs[i][0] == '/') snprintf(path, sizeof(path), "%s%s", dirs[i], files[idx]);
-        else snprintf(path, sizeof(path), "%s/%s%s", sys_root(), dirs[i], files[idx]);
+        if (dirs[i][0] == '/') snprintf(path, sizeof(path), "%s%s", dirs[i], file);
+        else snprintf(path, sizeof(path), "%s/%s%s", sys_root(), dirs[i], file);
         if (access(path, R_OK) == 0 && gfx_font_load(path) == 0) return 0;
     }
     return -1;
@@ -386,7 +382,7 @@ static int font_try_load(int idx)
 
 static void apply_font_profile(int idx)
 {
-    if (idx < 0 || idx > 7) idx = 0;
+    if (idx < 0 || idx >= g_font_profile_count) idx = 0;
     /* Latin-only fonts fall back to Alibaba PuHuiTi for Chinese glyphs. */
     if (idx >= 3) {
         char fb[700];
@@ -2222,7 +2218,7 @@ static int item_choice_cur(int id)
 static int item_choice_count(int id)
 {
     if (id == IT_LANG) return 2;
-    if (id == IT_FONT) return 8;
+    if (id == IT_FONT) return g_font_profile_count;
     if (id == IT_THEME) return 2;
     if (id == IT_ICONSTYLE) return 3;
     return 7;
@@ -2251,9 +2247,14 @@ static void item_choice_set(int id, int idx, long long now)
         cfg_save();
         g_last_activity = now;
     } else if (id == IT_FONT) {
-        cfg_font = clampi(idx, 0, 7);
+        int old_font = cfg_font;
+        cfg_font = clampi(idx, 0, g_font_profile_count - 1);
+        /* Switching to another font applies its recommended scale once;
+         * re-selecting the same font keeps the user's current scale. */
+        if (cfg_font != old_font) cfg_scale = font_recommended_scale(cfg_font);
         cfg_save();
         apply_font_profile(cfg_font);
+        apply_ui_scale();
     } else if (id == IT_LANG) {
         cfg_lang = clampi(idx, 0, 1);
         cfg_save();
@@ -4912,9 +4913,14 @@ int app_sim_screen(const char *name)
         Page q = {0}; q.kind = PAGE_CHOICE; q.cat = 0; q.item_idx = 2; q.sel = cfg_font; push_page(&q);
         return 1;
     }
-    if (name[0] == 'F' && name[1] >= '0' && name[1] <= '7' && name[2] == 0) {
-        cfg_font = name[1] - '0';
+    if (name[0] == 'F' && name[1] >= '0' && name[1] <= '9') {
+        int fidx = atoi(name + 1);
+        if (fidx >= 0 && fidx < g_font_profile_count) {
+            cfg_font = fidx;
+            cfg_scale = font_recommended_scale(cfg_font);
+        } else cfg_font = CFG_FONT_DEFAULT;
         apply_font_profile(cfg_font);
+        apply_ui_scale();
         Page c = {0}; c.kind = PAGE_CATS; c.sel = 0; push_page(&c);
         Page p = {0}; p.kind = PAGE_ITEMS; p.cat = 0; p.sel = 2; push_page(&p);
         Page q = {0}; q.kind = PAGE_CHOICE; q.cat = 0; q.item_idx = 2; q.sel = cfg_font; push_page(&q);

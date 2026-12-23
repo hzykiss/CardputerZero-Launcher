@@ -69,9 +69,22 @@ int  sys_read_int_file(const char *path, int def);
 int  sys_write_int_file(const char *path, int val);
 int  sys_write_file(const char *path, const char *data);
 
+/* Font profiles.  A new font must be added here together with its tested
+ * default UI scale (percent, 5-step 100..300) so selecting it automatically
+ * picks the clearest scale.  Keep CFG_FONT_DEFAULT in sync with its index. */
+typedef struct {
+    const char *file;
+    const char *zh;
+    const char *en;
+    int default_scale;
+} FontProfile;
+extern const FontProfile g_font_profiles[];
+extern const int g_font_profile_count;
+#define CFG_FONT_DEFAULT 6
+
 /* config */
 extern int cfg_lang;       /* 0 = 中文, 1 = English */
-extern int cfg_font;       /* UI font profile 0..7 */
+extern int cfg_font;       /* UI font profile index */
 extern int cfg_theme;      /* 0 = dark, 1 = light */
 extern int cfg_icon_style; /* 0 = color, 1 = mono, 2 = accent */
 extern int cfg_scale;      /* UI scale percent 100..300 */

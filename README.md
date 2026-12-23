@@ -106,7 +106,7 @@ lang=0            # 0 Chinese, 1 English
 font=6            # 0..7 font profile (6 = Pixel Mono default)
 theme=0           # 0 dark, 1 light
 icon_style=0      # 0 color, 1 mono, 2 accent
-scale=150         # UI scale 100-300, step 5
+scale=160         # UI scale 100-300, step 5 (default: Pixel Mono + 160%)
 dark_time=0       # 0 never, otherwise index in DarkTime options
 external_kb=0
 eth=0
@@ -116,6 +116,16 @@ tab_bar=0         # 1 = Tab focuses top bar, 0 = Up focuses top bar
 bar_order=1,8,2,3,4,5,6,7        # top-bar icon IDs in visual order
 bar_on=1,1,1,1,1,1,1,1           # top-bar icon visibility
 ```
+
+Fonts use a built-in recommended scale:
+`Alibaba Sans 160`, `Noto Sans CJK 160`, `Noto Serif CJK 165`,
+`DejaVu Sans 150`, `JetBrains Mono 150`, `Pixel UI 160`,
+`Pixel Mono 160 (default)`, `WenKai 160`.
+Switching to another font automatically applies that font's recommended scale;
+changing UI scale never changes the font. Re-selecting the already active font
+keeps the current custom scale. New fonts must be registered with
+`FONT_PROFILE(file, zh, en, default_scale)` in `g_font_profiles[]`
+(`launcher/src/system.c`), including the measured, clearest default scale.
 
 Top-bar IDs: 1 Settings (far left), 2 Brightness, 3 Volume, 4 Bluetooth,
 5 Wi-Fi, 6 Battery, 7 Power, 8 Clock/Calendar (centre). IDs 1 and 8 are

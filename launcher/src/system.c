@@ -188,10 +188,31 @@ static int priv_ok(char *const argv[])
 
 /* ---------------- config ---------------- */
 int cfg_lang = 0;
-int cfg_font = 6; /* RGLauncherUI-PixelMono.ttf default */
+/* Single source of truth: font file, labels and tested default scale.
+ * Adding a font requires a FONT_PROFILE(...) entry with its recommended
+ * default UI scale in percent (5-step, 100..300); the compiler rejects a
+ * missing argument.  Do not use a bare struct initializer. */
+#define FONT_PROFILE(file, zh, en, scale) { (file), (zh), (en), (scale) }
+const FontProfile g_font_profiles[] = {
+    FONT_PROFILE("AlibabaPuHuiTi-3-55-Regular.ttf", "阿里普惠体", "Alibaba Sans",   160),
+    FONT_PROFILE("NotoSansCJK-Regular.ttc",         "思源黑体",   "Noto Sans CJK",  160),
+    FONT_PROFILE("NotoSerifCJK-Regular.ttc",        "思源宋体",   "Noto Serif CJK", 165),
+    FONT_PROFILE("DejaVuSans.ttf",                  "清晰无衬线", "DejaVu Sans",    150),
+    FONT_PROFILE("JetBrainsMono-Regular.ttf",       "等宽代码",   "JetBrains Mono", 150),
+    FONT_PROFILE("RGLauncherUI-Pixel.ttf",          "像素字体",   "Pixel UI",       160),
+    FONT_PROFILE("RGLauncherUI-PixelMono.ttf",      "像素等宽",   "Pixel Mono",     160),
+    FONT_PROFILE("RGLauncherUI-Kai.ttf",            "文楷",       "WenKai",         160),
+};
+#undef FONT_PROFILE
+#define FONT_PROFILE_COUNT ((int)(sizeof(g_font_profiles) / sizeof(g_font_profiles[0])))
+_Static_assert(CFG_FONT_DEFAULT >= 0 && CFG_FONT_DEFAULT < FONT_PROFILE_COUNT,
+               "CFG_FONT_DEFAULT must point at a valid font profile");
+const int g_font_profile_count = FONT_PROFILE_COUNT;
+
+int cfg_font = CFG_FONT_DEFAULT; /* Pixel Mono + 160% default */
 int cfg_theme = 0;
 int cfg_icon_style = 0;
-int cfg_scale = 130;
+int cfg_scale = 160;
 int cfg_dark_time = 0;
 int cfg_external_kb = 0;
 int cfg_eth_on = 0;
@@ -233,7 +254,7 @@ void cfg_load(void)
         *eq = 0;
         const char *k = line, *v = eq + 1;
         if (strcmp(k, "lang") == 0) cfg_lang = atoi(v) ? 1 : 0;
-        else if (strcmp(k, "font") == 0) { int fnt = atoi(v); if (fnt >= 0 && fnt <= 7) cfg_font = fnt; }
+        else if (strcmp(k, "font") == 0) { int fnt = atoi(v); if (fnt >= 0 && fnt < g_font_profile_count) cfg_font = fnt; }
         else if (strcmp(k, "theme") == 0) cfg_theme = atoi(v) ? 1 : 0;
         else if (strcmp(k, "icon_style") == 0) { int ic = atoi(v); if (ic >= 0 && ic <= 2) cfg_icon_style = ic; }
         else if (strcmp(k, "scale") == 0) { int sc = atoi(v); if (sc >= 100 && sc <= 300) cfg_scale = (sc / 5) * 5; }
