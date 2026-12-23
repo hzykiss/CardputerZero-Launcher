@@ -393,6 +393,16 @@ static void apply_font_profile(int idx)
         snprintf(fb, sizeof(fb), "%s/share/font/DejaVuSans.ttf", sys_root());
     if (access(fb, R_OK) == 0) gfx_font_set_fallback(fb);
     else gfx_font_set_fallback(NULL);
+    /* Secondary fallback: Nerd Font symbols for zsh/powerlevel10k prompts in
+     * the embedded terminal, whatever primary UI font is selected. */
+    char fb2[700] = "";
+    snprintf(fb2, sizeof(fb2), "%s/share/font/MesloLGS NF Regular.ttf", sys_root());
+    if (access(fb2, R_OK) != 0)
+        snprintf(fb2, sizeof(fb2), "/usr/share/fonts/MesloLGS NF Regular.ttf");
+    if (access(fb2, R_OK) != 0)
+        snprintf(fb2, sizeof(fb2), "/usr/share/fonts/TTF/MesloLGS NF Regular.ttf");
+    if (access(fb2, R_OK) == 0) gfx_font_set_fallback2(fb2);
+    else gfx_font_set_fallback2(NULL);
     if (font_try_load(idx) != 0 && idx != CFG_FONT_DEFAULT) {
         if (font_try_load(0) != 0) {
             char fb[700];
@@ -4760,7 +4770,21 @@ static void render_term(long long now)
     float term_scale = g_ui_scale < 1.23f ? g_ui_scale : 1.23f;
     gfx_set_text_scale(term_scale);
     const float x0 = 4.0f, y0 = 31.0f, lh = 15.5f;
-    const float cw = gfx_text_w("0", UI_FS);
+    float cw = gfx_text_w("0", UI_FS);
+    /* Nerd Font fallback glyphs (p10k prompt icons) must fit the same grid. */
+    float nw = gfx_text_w("\xee\x82\xb0", UI_FS);
+    if (nw > cw) cw = nw;
+    nw = gfx_text_w("\xef\x81\xbb", UI_FS);
+    if (nw > cw) cw = nw;
+    if (cw * TERM_COLS > 308.0f) {
+        term_scale *= 308.0f / (cw * TERM_COLS);
+        gfx_set_text_scale(term_scale);
+        cw = gfx_text_w("0", UI_FS);
+        nw = gfx_text_w("\xee\x82\xb0", UI_FS);
+        if (nw > cw) cw = nw;
+        nw = gfx_text_w("\xef\x81\xbb", UI_FS);
+        if (nw > cw) cw = nw;
+    }
     for (int r = 0; r < TERM_ROWS; r++) {
         const TermCell *row = term_view_row(&g_term, r);
         float ry = y0 + r * lh;
@@ -5006,6 +5030,12 @@ int app_sim_screen(const char *name)
     }
     if (!strcmp(name, "cli")) { open_term(1, now); return 1; }
     if (!strcmp(name, "python")) { open_term(2, now); return 1; }
+    if (!strcmp(name, "nerd")) {
+        open_term(1, now);
+        const char *demo = "\r\n\xEE\x82\xA0 main \xEE\x82\xB0 \xEF\x81\xBB ~ \xEF\x80\x8C ok \xEF\x80\x97 12:34\r\n";
+        term_feed(&g_term, demo, strlen(demo));
+        return 1;
+    }
     if (!strcmp(name, "ext")) { Page p = {0}; p.kind = PAGE_ITEMS; p.cat = CAT_EXT; p.sel = 0; push_page(&p); return 1; }
     if (!strcmp(name, "battery")) { open_info(INFO_BATTERY, now); return 1; }
     if (!strcmp(name, "datetime")) { Page p = {0}; p.kind = PAGE_ITEMS; p.cat = CAT_TIME; p.sel = 1; push_page(&p); return 1; }

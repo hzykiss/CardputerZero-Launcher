@@ -528,10 +528,13 @@ void gfx_icon(int icon, float cx, float cy, float S, uint16_t color, uint8_t alp
 /* ---------- text ---------- */
 static stbtt_fontinfo g_font;
 static stbtt_fontinfo g_font_fb;
+static stbtt_fontinfo g_font_fb2;
 static int g_font_ok = 0;
 static int g_font_fb_ok = 0;
+static int g_font_fb2_ok = 0;
 static unsigned char *g_ttf = NULL;
 static unsigned char *g_ttf_fb = NULL;
+static unsigned char *g_ttf_fb2 = NULL;
 static int g_ascent = 0, g_descent = 0, g_linegap = 0;
 static void glyph_cache_clear(void);
 
@@ -589,6 +592,22 @@ int gfx_font_set_fallback(const char *path)
     return 0;
 }
 
+int gfx_font_set_fallback2(const char *path)
+{
+    stbtt_fontinfo tmp;
+    unsigned char *buf = g_ttf_fb2;
+    int asc = 0, desc = 0, gap = 0;
+    if (font_load_buf(path, &tmp, &buf, &asc, &desc, &gap) != 0) {
+        g_font_fb2_ok = 0;
+        return -1;
+    }
+    g_font_fb2 = tmp;
+    g_ttf_fb2 = buf;
+    g_font_fb2_ok = 1;
+    glyph_cache_clear();
+    return 0;
+}
+
 typedef struct {
     uint32_t key;
     int w, h, xoff, yoff;
@@ -638,9 +657,11 @@ static Glyph *glyph_get(uint32_t cp, float px)
         if (g->key == key) return g;
         if (g->key == 0) {
             stbtt_fontinfo *fi = &g_font;
-            if (g_font_fb_ok && stbtt_FindGlyphIndex(&g_font, (int)cp) == 0 &&
-                stbtt_FindGlyphIndex(&g_font_fb, (int)cp) != 0) {
-                fi = &g_font_fb;
+            if (stbtt_FindGlyphIndex(&g_font, (int)cp) == 0) {
+                if (g_font_fb_ok && stbtt_FindGlyphIndex(&g_font_fb, (int)cp) != 0)
+                    fi = &g_font_fb;
+                else if (g_font_fb2_ok && stbtt_FindGlyphIndex(&g_font_fb2, (int)cp) != 0)
+                    fi = &g_font_fb2;
             }
             float scale = stbtt_ScaleForPixelHeight(fi, (float)sq / 4.0f);
             int adv = 0, lsb = 0;

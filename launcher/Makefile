@@ -13,19 +13,22 @@ LDLIBS  += -lm -ldl -lpthread
 
 HOST_BIN := build/launcher-host
 DEV_BIN  := build/zero-launcher
-SHOTS    := home lock cats cats_sys screen darktime sound wifi wifilist wifipass bt btlist btscan ext battery datetime timeinfo timeset system storage about device lang font confirm text ethinfo speaker drawer drawer2 bar bar_wifi bar_power bar_clock quick_bright quick_vol quick_wifi quick_bt quick_batt quick_power quick_clock menu dev user userinfo adb confirmtime launcher launcher_off bar_settings bar_edit bar_custom bar_nozero cli python move lp
+SHOTS    := home lock cats cats_sys screen darktime sound wifi wifilist wifipass bt btlist btscan ext battery datetime timeinfo timeset system storage about device lang font confirm text ethinfo speaker drawer drawer2 bar bar_wifi bar_power bar_clock quick_bright quick_vol quick_wifi quick_bt quick_batt quick_power quick_clock menu dev user userinfo adb confirmtime launcher launcher_off bar_settings bar_edit bar_custom bar_nozero cli python move lp nerd
 
-.PHONY: all host device clean shots
+.PHONY: all host device clean shots font-check
 
 all: host
 
-host: $(HOST_BIN)
+font-check:
+	@python3 tools/font_scale_scan.py --verify src/system.c test-assets/share/font
+
+host: font-check $(HOST_BIN)
 
 $(HOST_BIN): $(SRC) $(HDRS)
 	@mkdir -p build
 	$(CC) $(CFLAGS) -o $@ $(SRC) $(LDLIBS)
 
-device: $(DEV_BIN)
+device: font-check $(DEV_BIN)
 
 $(DEV_BIN): $(SRC) $(HDRS)
 	@mkdir -p build

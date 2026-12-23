@@ -8,7 +8,7 @@ A lightweight framebuffer launcher replacement for M5Stack Cardputer Zero.
 - Simplified Chinese / English UI
 - 13 settings categories: Screen, Sound, Wi-Fi, Ethernet, Bluetooth, Keyboard,
   ExtPort, Battery, Developer (ADB), User, Date & Time, System and Launcher
-- Built-in CLI (bash) and Python apps backed by a real PTY terminal page
+- Built-in CLI (zsh when installed, otherwise bash) and Python apps backed by a real PTY terminal page
 - Elastic home carousel with a user-curated app list; the drawer always lists
   every installed app (including apps installed from the official Store)
 - Top-bar quick settings (brightness, volume, Bluetooth, Wi-Fi, battery,
@@ -97,13 +97,46 @@ Device logs are written to `/tmp/zero-launcher.log`. The official `fb_load`
 service must not be running (`sudo systemctl stop fb_load.service`), otherwise
 it holds the display while waiting for the official APPLaunch binary.
 
+## CLI terminal, zsh and Powerlevel10k
+
+The built-in **CLI** app opens an interactive PTY and prefers `zsh` when it is
+installed (`/usr/bin/zsh`), falling back to `/bin/bash`. The **Python** app
+uses `python3 -u -i`. Every UI font has a secondary MesloLGS NF fallback just
+for missing glyphs, so Powerlevel10k/Nerd icons (branch, folder, clock, check,
+etc.) render inside the embedded terminal without changing regular text.
+
+On the Cardputer Zero device (Debian 13, user `hzy`) the setup used is:
+
+```bash
+sudo apt-get update
+sudo apt-get install -y zsh zsh-autosuggestions zsh-syntax-highlighting
+mkdir -p ~/.local/share ~/.local/share/fonts/meslo-nerd
+git clone --depth=1 https://github.com/romkatv/powerlevel10k.git ~/.local/share/powerlevel10k
+git clone --depth=1 https://github.com/zsh-users/zsh-completions.git ~/.local/share/zsh-completions
+git clone --depth=1 https://github.com/zsh-users/zsh-history-substring-search.git ~/.local/share/zsh-history-substring-search
+# MesloLGS NF Regular.ttf is in launcher/test-assets/share/font/; install all
+# four faces to ~/.local/share/fonts/meslo-nerd/ and run fc-cache -f.
+sudo install -Dm644 "launcher/test-assets/share/font/MesloLGS NF Regular.ttf" \
+  /usr/share/APPLaunch/share/font/"MesloLGS NF Regular.ttf"
+sudo usermod -s /usr/bin/zsh hzy
+```
+
+`~/.zshrc` loads `zsh-completions` (with `compinit`), history-substring-search,
+zsh-autosuggestions, Powerlevel10k (with
+`POWERLEVEL9K_DISABLE_GITSTATUS=true` so boot does not wait on the network),
+then `~/.p10k.zsh`, and finally `zsh-syntax-highlighting`; it is also
+configured to work with the launcher's tty1 startup guard in `~/.zprofile`.
+The launcher's terminal page has Nerd Font glyph fallback regardless of the
+selected UI font, while `Nerd Icons` (`font=7` in Settings → Screen → Font)
+can also be selected as the main UI font if desired.
+
 ## Settings / config
 
 Persisted at `~/.config/zero-launcher/conf`:
 
 ```
 lang=0            # 0 Chinese, 1 English
-font=6            # 5 = Pixel UI (160%), 6 = Pixel Mono (120%, default)
+font=6            # 5 = Pixel UI (160%), 6 = Pixel Mono (120%, default), 7 = Nerd Icons (130%)
 theme=0           # 0 dark, 1 light
 icon_style=0      # 0 color, 1 mono, 2 accent
 scale=120         # UI scale 100-300, step 5 (default: Pixel Mono + 120%)
@@ -117,22 +150,27 @@ bar_order=1,8,2,3,4,5,6,7        # top-bar icon IDs in visual order
 bar_on=1,1,1,1,1,1,1,1           # top-bar icon visibility
 ```
 
-Only the two pixel font profiles are selectable: `Pixel UI` (`font=5`,
-`RGLauncherUI-Pixel.ttf`, 160%) and `Pixel Mono` (`font=6`,
-`RGLauncherUI-PixelMono.ttf`, 120%, default). Chinese glyphs use the bundled
-Alibaba PuHuiTi-3-55-Regular fallback in both profiles. Switching to another
-font automatically applies that font's recommended scale; changing UI scale
-never changes the font. Re-selecting the already active font keeps the current
-custom scale. New fonts must be registered with
+Three font profiles are selectable: `Pixel UI` (`font=5`,
+`RGLauncherUI-Pixel.ttf`, 160%), `Pixel Mono` (`font=6`,
+`RGLauncherUI-PixelMono.ttf`, 120%, default), and `Nerd Icons` (`font=7`,
+`MesloLGS NF Regular.ttf`, 130%, for zsh/Powerlevel10k icon glyphs). Chinese
+glyphs use the bundled Alibaba PuHuiTi-3-55-Regular fallback, and the Nerd
+profile also loads MesloLGS NF as a secondary per-glyph fallback so branch,
+folder, check and clock icons appear in both the UI and the CLI terminal.
+Switching to another font automatically applies that font's recommended
+scale; changing UI scale never changes the font. Re-selecting the already
+active font keeps the current custom scale. New fonts must be registered with
 `FONT_PROFILE(file, zh, en, default_scale, config_id)` in `g_font_profiles[]`
 (`launcher/src/system.c`), including the measured, clearest default scale and
-a unique persistent config id (5 and 6 are the existing ids).
+a unique persistent config id (5, 6 and 7 are the existing ids). `make font-check`
+verifies the table, default scale and Nerd glyph coverage; all `make host` /
+`make device` builds run it first.
 
 All UI pages use one logical body font size (`UI_FS=13`) scaled by `scale`:
 home, settings categories/items, lists, choices, info pages, drawer, quick
 panels, text input, device info, and the embedded CLI/Python terminal. The
-terminal shares that size (38×7 grid; capped at the 160% equivalent above
-160% scale so it still fits 320 px). Long values are compacted (for example
+terminal shares that size (38×7 grid with Nerd/Powerlevel10k glyph fallback;
+capped at the 160% equivalent so it still fits 320 px). Long values are compacted (for example
 `Cardputer Zero`, `353/167 MB`, `Debian 13`) and top-bar titles use short
 labels so nothing is ellipsized at the enlarged sizes.
 

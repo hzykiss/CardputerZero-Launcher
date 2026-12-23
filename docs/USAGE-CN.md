@@ -129,7 +129,7 @@ bar_on=1,1,1,1,1,1,1,1
 | 键 | 取值 | 含义 |
 | --- | --- | --- |
 | `lang` | 0/1 | 0 中文，1 English |
-| `font` | 5/6 | 仅保留两款像素字体：`5` 像素字体 Pixel UI（160%）、`6` 像素等宽 Pixel Mono（120%，默认）；两者中文均使用内置阿里巴巴普惠体回退 |
+| `font` | 5/6/7 | 三款可选字体：`5` 像素字体 Pixel UI（160%）、`6` 像素等宽 Pixel Mono（120%，默认）、`7` Nerd 图标（`MesloLGS NF Regular.ttf`，130%，用于 zsh/Powerlevel10k 图标）；中文均由内置阿里巴巴普惠体回退，Nerd 行额外挂载 Meslo 作为图标回退 |
 | `theme` | 0/1 | 0 深色，1 浅色 |
 | `icon_style` | 0/1/2 | 原版彩色 / 单色线稿 / 主题强调色 |
 | `scale` | 100..300 | UI 缩放，步进 5（默认 120，与 Pixel Mono 默认搭配） |
@@ -146,16 +146,16 @@ bar_on=1,1,1,1,1,1,1,1
 
 ### 字体与默认缩放规则
 
-- 可选字体只有两款：`font=5` 像素字体 Pixel UI（`RGLauncherUI-Pixel.ttf`，160%）、`font=6` 像素等宽 Pixel Mono（`RGLauncherUI-PixelMono.ttf`，120%，默认）。
-- 两款字体的中文都由内置 `AlibabaPuHuiTi-3-55-Regular.ttf` 回退渲染；英文、数字和符号由各自像素字体渲染。因此设置项里的字体变成同一套时，数值和标题的字号、颜色必须一致，否则看起来会一边清晰一边发虚。
-- 在设置里**切换到不同字体**时，会自动把 UI 缩放改为该字体的推荐值（Pixel UI 160%，Pixel Mono 120%）；**调整界面缩放不会切换字体**；重新选择当前字体不会覆盖用户已经调好的缩放。
-- 后续新增字体必须在 `g_font_profiles[]` 中使用  
-  `FONT_PROFILE(文件名, 中文名, 英文名, 默认推荐缩放, 配置ID)` 登记；宏强制要求给出推荐缩放（百分比、5 的倍数）和唯一持久化 ID，并在本表补充实测依据。只加入字体文件而不登记推荐缩放的构建无法通过编译。
+- 可选字体三款：`font=5` 像素字体 Pixel UI（`RGLauncherUI-Pixel.ttf`，160%）、`font=6` 像素等宽 Pixel Mono（`RGLauncherUI-PixelMono.ttf`，120%，默认）、`font=7` Nerd 图标（`MesloLGS NF Regular.ttf`，130%，适合 zsh/Powerlevel10k 的 Nerd 图标与终端）。
+- 三款字体的中文都由内置 `AlibabaPuHuiTi-3-55-Regular.ttf` 回退渲染；英文、数字和符号由各自字体渲染，Nerd 行再挂载 Meslo 二次回退（支持 Nerd 图标）。因此设置项里的字体变成同一套时，数值和标题的字号、颜色必须一致，否则看起来会一边清晰一边发虚。
+- 在设置里**切换到不同字体**时，会自动把 UI 缩放改为该字体的推荐值（Pixel UI 160%，Pixel Mono 120%，Nerd 图标 130%）；**调整界面缩放不会切换字体**；重新选择当前字体不会覆盖用户已经调好的缩放。
+- 后续新增字体必须在 `g_font_profiles[]` 中使用 `FONT_PROFILE(文件名, 中文名, 英文名, 默认推荐缩放, 配置ID)` 登记；宏强制要求给出推荐缩放（百分比、5 的倍数）和唯一持久化 ID，并在本表补充实测依据。只加入字体文件而不登记推荐缩放的构建会失败。`make font-check` 检查配置表、默认缩放一致性及 Nerd 图标码位覆盖，`make host`/`make device` 都会先执行它。
+- `tools/font_scale_scan.py --verify src/system.c test-assets/share/font` 读取 TTF 的 `glyf` 轮廓网格与 `cmap`：像素网格字体的推荐缩放必须是其整数网格倍（Pixel UI 160%=1×、Pixel Mono 120%=1×）；矢量化字体推荐缩放取 10 的倍数（有效字号整数像素）；Nerd 字体检查 E0A0/E0B0/F00C/F07B/F017 等 Powerlevel10k 图标。
 
 ### 界面字号统一
 
 - 所有页面正文（首页、设置分类/条目、列表、选项、信息页、抽屉、快捷面板、文本输入、终端与设备信息）统一使用同一个 `UI_FS=13` 逻辑字号，并按当前 `scale` 全局缩放；时钟大数字、快捷面板大时钟等展示型大号文字属于明显的视觉层级，不是正文。
-- 终端不再固定为更小字号：它跟随同一 UI 字号渲染，网格改为 38×7 列以适应 320 px 宽度；当 UI 缩放高于 160% 时终端字号封顶在 160% 等效大小，避免超出屏幕。
+- 终端不再固定为更小字号：它跟随同一 UI 字号渲染，网格为 38×7 列；在终端里所有字体都挂 Nerd 二次回退（`MesloLGS NF Regular.ttf`），zsh/Powerlevel10k 图标不会显示成方块；当 UI 缩放高于 160% 时终端字号封顶在 160% 等效大小，避免超出屏幕。
 - 放大后容易顶到边界的文字统一做紧凑处理：顶栏使用紧凑的 `ZERO/标题` 与短标题，设备信息/预览卡使用 `Cardputer Zero`、`353/167 MB`、`2.1GB/5.8GB`、`Debian 13` 等紧凑值，时间设置页在较小屏幕时支持上下滚动（“分”仍可访问）。
 - 修改后的字号需要在默认 120%、160% 与当前用户缩放（如 150%）下分别检查中英文页面，尤其查看顶栏标题与右侧状态图标、设备信息页和终端宽度。
 
@@ -185,6 +185,31 @@ known_ids=settings.desktop,store.desktop,calculator.desktop,...
 | 选择 | `select.mp3` |
 | 锁定 / 解锁 | `lock.mp3` / `unlock.mp3` |
 | 操作被阻止 | `blocked.mp3` |
+
+## CLI 终端、zsh 与 Powerlevel10k
+
+内置 **CLI** 应用使用真实 PTY：系统安装 `/usr/bin/zsh` 时优先启动 `zsh`，否则退回 `/bin/bash`；**Python** 应用运行 `python3 -u -i`。终端对缺失字形统一挂了第二层 `MesloLGS NF Regular.ttf` 回退（与当前 UI 字体无关），因此 Powerlevel10k/Nerd 图标（分支、文件夹、时钟、勾选等）不会显示成方块。
+
+设备（Debian 13，用户 `hzy`）上实际安装配置：
+
+```bash
+sudo apt-get update
+sudo apt-get install -y zsh zsh-autosuggestions zsh-syntax-highlighting
+mkdir -p ~/.local/share/fonts/meslo-nerd
+git clone --depth=1 https://github.com/romkatv/powerlevel10k.git ~/.local/share/powerlevel10k
+git clone --depth=1 https://github.com/zsh-users/zsh-completions.git ~/.local/share/zsh-completions
+git clone --depth=1 https://github.com/zsh-users/zsh-history-substring-search.git ~/.local/share/zsh-history-substring-search
+# 将 4 个 MesloLGS NF 字体面放进 ~/.local/share/fonts/meslo-nerd/ 后（仓库
+# launcher/test-assets/share/font/ 含 Regular.ttf）执行：
+fc-cache -f
+sudo install -Dm644 "MesloLGS NF Regular.ttf" /usr/share/APPLaunch/share/font/"MesloLGS NF Regular.ttf"
+sudo usermod -s /usr/bin/zsh hzy
+```
+
+- `~/.zshrc`：加载 `zsh-completions` + `compinit`、`zsh-history-substring-search`、`zsh-autosuggestions`、Powerlevel10k，随后加载 `~/.p10k.zsh`，最后加载 `zsh-syntax-highlighting`；开启共享历史、自动建议与补全高亮。
+- `~/.zshrc` / `.p10k.zsh` 中设置 `POWERLEVEL9K_DISABLE_GITSTATUS=true`，避免设备离线开机时启动 `gitstatusd` 下载而卡住终端。
+- `~/.zprofile` 保留 tty1 自启守卫（`tty == /dev/tty1` 时 `exec /usr/local/bin/zero-launcher`），登录 shell 改成 zsh 后开机桌面仍由 launcher 接管。
+- 设置 → 屏幕 → 字体可选 `Nerd 图标`（`font=7`，130%）作为主界面字体；即使选其它字体，终端内仍会用 Meslo 二次回退显示 p10k 图标。
 
 ## 构建与验证
 

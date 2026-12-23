@@ -697,7 +697,9 @@ int term_start(Terminal *t, int python_mode)
         argv[2] = "-i";
         argv[3] = NULL;
     } else {
-        snprintf(pybuf, sizeof(pybuf), "%s", "/bin/bash");
+        const char *sh = find_exe("zsh", pybuf, sizeof(pybuf));
+        if (!sh || !*sh)
+            snprintf(pybuf, sizeof(pybuf), "%s", "/bin/bash");
         argv[0] = pybuf;
         argv[1] = "-i";
         argv[2] = NULL;

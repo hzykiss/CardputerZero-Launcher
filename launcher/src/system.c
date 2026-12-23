@@ -195,8 +195,9 @@ int cfg_lang = 0;
  * bare struct initializer. */
 #define FONT_PROFILE(file, zh, en, scale, id) { (file), (zh), (en), (scale), (id) }
 const FontProfile g_font_profiles[] = {
-    FONT_PROFILE("RGLauncherUI-Pixel.ttf",          "像素字体", "Pixel UI",   160, 5),
-    FONT_PROFILE("RGLauncherUI-PixelMono.ttf",      "像素等宽", "Pixel Mono", 120, 6),
+    FONT_PROFILE("RGLauncherUI-Pixel.ttf",          "像素字体", "Pixel UI",      160, 5),
+    FONT_PROFILE("RGLauncherUI-PixelMono.ttf",      "像素等宽", "Pixel Mono",    120, 6),
+    FONT_PROFILE("MesloLGS NF Regular.ttf",         "Nerd 图标", "Nerd Icons",   130, 7),
 };
 #undef FONT_PROFILE
 #define FONT_PROFILE_COUNT ((int)(sizeof(g_font_profiles) / sizeof(g_font_profiles[0])))

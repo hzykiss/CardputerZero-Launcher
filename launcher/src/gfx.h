@@ -51,6 +51,7 @@ void gfx_icon(int icon, float cx, float cy, float size, uint16_t color, uint8_t 
 /* ---- text ---- */
 int  gfx_font_load(const char *ttf_path);
 int  gfx_font_set_fallback(const char *ttf_path);
+int  gfx_font_set_fallback2(const char *ttf_path);
 void gfx_text(int x, int y, const char *utf8, float px, uint16_t color, uint8_t alpha, int align);
 void gfx_text_fit(int x, int y, const char *utf8, float px, float max_w, uint16_t color, uint8_t alpha, int align);
 int  gfx_text_w(const char *utf8, float px);
