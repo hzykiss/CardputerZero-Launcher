@@ -70,17 +70,19 @@ int  sys_write_int_file(const char *path, int val);
 int  sys_write_file(const char *path, const char *data);
 
 /* Font profiles.  A new font must be added here together with its tested
- * default UI scale (percent, 5-step 100..300) so selecting it automatically
- * picks the clearest scale.  Keep CFG_FONT_DEFAULT in sync with its index. */
+ * default UI scale (percent, 5-step 100..300) and persistent config id so
+ * selecting it automatically picks the clearest scale.  Keep CFG_FONT_DEFAULT
+ * in sync with its profile index. */
 typedef struct {
     const char *file;
     const char *zh;
     const char *en;
     int default_scale;
+    int persist_id;
 } FontProfile;
 extern const FontProfile g_font_profiles[];
 extern const int g_font_profile_count;
-#define CFG_FONT_DEFAULT 6
+#define CFG_FONT_DEFAULT 1 /* Pixel Mono profile index */
 
 /* config */
 extern int cfg_lang;       /* 0 = 中文, 1 = English */

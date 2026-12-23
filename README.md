@@ -103,7 +103,7 @@ Persisted at `~/.config/zero-launcher/conf`:
 
 ```
 lang=0            # 0 Chinese, 1 English
-font=6            # 0..7 font profile (6 = Pixel Mono default)
+font=6            # 5 = Pixel UI, 6 = Pixel Mono (default); scale 160 for both
 theme=0           # 0 dark, 1 light
 icon_style=0      # 0 color, 1 mono, 2 accent
 scale=160         # UI scale 100-300, step 5 (default: Pixel Mono + 160%)
@@ -117,15 +117,16 @@ bar_order=1,8,2,3,4,5,6,7        # top-bar icon IDs in visual order
 bar_on=1,1,1,1,1,1,1,1           # top-bar icon visibility
 ```
 
-Fonts use a built-in recommended scale:
-`Alibaba Sans 160`, `Noto Sans CJK 160`, `Noto Serif CJK 165`,
-`DejaVu Sans 150`, `JetBrains Mono 150`, `Pixel UI 160`,
-`Pixel Mono 160 (default)`, `WenKai 160`.
-Switching to another font automatically applies that font's recommended scale;
-changing UI scale never changes the font. Re-selecting the already active font
-keeps the current custom scale. New fonts must be registered with
-`FONT_PROFILE(file, zh, en, default_scale)` in `g_font_profiles[]`
-(`launcher/src/system.c`), including the measured, clearest default scale.
+Only the two pixel font profiles are selectable: `Pixel UI` (`font=5`,
+`RGLauncherUI-Pixel.ttf`, 160%) and `Pixel Mono` (`font=6`,
+`RGLauncherUI-PixelMono.ttf`, 160%, default). Chinese glyphs use the bundled
+Alibaba PuHuiTi-3-55-Regular fallback in both profiles. Switching to another
+font automatically applies that font's recommended scale; changing UI scale
+never changes the font. Re-selecting the already active font keeps the current
+custom scale. New fonts must be registered with
+`FONT_PROFILE(file, zh, en, default_scale, config_id)` in `g_font_profiles[]`
+(`launcher/src/system.c`), including the measured, clearest default scale and
+a unique persistent config id (5 and 6 are the existing ids).
 
 Top-bar IDs: 1 Settings (far left), 2 Brightness, 3 Volume, 4 Bluetooth,
 5 Wi-Fi, 6 Battery, 7 Power, 8 Clock/Calendar (centre). IDs 1 and 8 are

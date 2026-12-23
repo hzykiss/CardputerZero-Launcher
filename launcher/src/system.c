@@ -188,20 +188,15 @@ static int priv_ok(char *const argv[])
 
 /* ---------------- config ---------------- */
 int cfg_lang = 0;
-/* Single source of truth: font file, labels and tested default scale.
- * Adding a font requires a FONT_PROFILE(...) entry with its recommended
- * default UI scale in percent (5-step, 100..300); the compiler rejects a
- * missing argument.  Do not use a bare struct initializer. */
-#define FONT_PROFILE(file, zh, en, scale) { (file), (zh), (en), (scale) }
+/* Single source of truth: font file, labels, tested default scale and
+ * persistent config id.  Adding a font requires a FONT_PROFILE(...) entry
+ * with its recommended default UI scale in percent (5-step, 100..300) and a
+ * unique config id; the compiler rejects a missing argument.  Do not use a
+ * bare struct initializer. */
+#define FONT_PROFILE(file, zh, en, scale, id) { (file), (zh), (en), (scale), (id) }
 const FontProfile g_font_profiles[] = {
-    FONT_PROFILE("AlibabaPuHuiTi-3-55-Regular.ttf", "阿里普惠体", "Alibaba Sans",   160),
-    FONT_PROFILE("NotoSansCJK-Regular.ttc",         "思源黑体",   "Noto Sans CJK",  160),
-    FONT_PROFILE("NotoSerifCJK-Regular.ttc",        "思源宋体",   "Noto Serif CJK", 165),
-    FONT_PROFILE("DejaVuSans.ttf",                  "清晰无衬线", "DejaVu Sans",    150),
-    FONT_PROFILE("JetBrainsMono-Regular.ttf",       "等宽代码",   "JetBrains Mono", 150),
-    FONT_PROFILE("RGLauncherUI-Pixel.ttf",          "像素字体",   "Pixel UI",       160),
-    FONT_PROFILE("RGLauncherUI-PixelMono.ttf",      "像素等宽",   "Pixel Mono",     160),
-    FONT_PROFILE("RGLauncherUI-Kai.ttf",            "文楷",       "WenKai",         160),
+    FONT_PROFILE("RGLauncherUI-Pixel.ttf",          "像素字体", "Pixel UI",   160, 5),
+    FONT_PROFILE("RGLauncherUI-PixelMono.ttf",      "像素等宽", "Pixel Mono", 160, 6),
 };
 #undef FONT_PROFILE
 #define FONT_PROFILE_COUNT ((int)(sizeof(g_font_profiles) / sizeof(g_font_profiles[0])))
@@ -254,7 +249,12 @@ void cfg_load(void)
         *eq = 0;
         const char *k = line, *v = eq + 1;
         if (strcmp(k, "lang") == 0) cfg_lang = atoi(v) ? 1 : 0;
-        else if (strcmp(k, "font") == 0) { int fnt = atoi(v); if (fnt >= 0 && fnt < g_font_profile_count) cfg_font = fnt; }
+        else if (strcmp(k, "font") == 0) {
+            int fnt = atoi(v), found = 0;
+            for (int i = 0; i < g_font_profile_count; i++)
+                if (g_font_profiles[i].persist_id == fnt) { cfg_font = i; found = 1; break; }
+            if (!found) cfg_font = CFG_FONT_DEFAULT;
+        }
         else if (strcmp(k, "theme") == 0) cfg_theme = atoi(v) ? 1 : 0;
         else if (strcmp(k, "icon_style") == 0) { int ic = atoi(v); if (ic >= 0 && ic <= 2) cfg_icon_style = ic; }
         else if (strcmp(k, "scale") == 0) { int sc = atoi(v); if (sc >= 100 && sc <= 300) cfg_scale = (sc / 5) * 5; }
@@ -345,8 +345,11 @@ void cfg_save(void)
     }
     FILE *f = fopen(g_cfg_path, "w");
     if (!f) return;
+    int font_id = (cfg_font >= 0 && cfg_font < g_font_profile_count)
+                ? g_font_profiles[cfg_font].persist_id
+                : g_font_profiles[CFG_FONT_DEFAULT].persist_id;
     fprintf(f, "lang=%d\nfont=%d\ntheme=%d\nicon_style=%d\nscale=%d\ndark_time=%d\nexternal_kb=%d\neth=%d\nsound=%d\nbt_named_only=%d\ntab_bar=%d\nbar_order=",
-            cfg_lang, cfg_font, cfg_theme, cfg_icon_style, cfg_scale, cfg_dark_time, cfg_external_kb, cfg_eth_on, cfg_sound, cfg_bt_named_only, cfg_tab_bar);
+            cfg_lang, font_id, cfg_theme, cfg_icon_style, cfg_scale, cfg_dark_time, cfg_external_kb, cfg_eth_on, cfg_sound, cfg_bt_named_only, cfg_tab_bar);
     for (int i = 0; i < CFG_BAR_MAX; i++) fprintf(f, "%s%d", i ? "," : "", cfg_bar_order[i]);
     fprintf(f, "\nbar_on=");
     for (int i = 0; i < CFG_BAR_MAX; i++) fprintf(f, "%s%d", i ? "," : "", cfg_bar_on[i] ? 1 : 0);

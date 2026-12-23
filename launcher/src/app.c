@@ -382,20 +382,18 @@ static int font_try_load(int idx)
 
 static void apply_font_profile(int idx)
 {
-    if (idx < 0 || idx >= g_font_profile_count) idx = 0;
-    /* Latin-only fonts fall back to Alibaba PuHuiTi for Chinese glyphs. */
-    if (idx >= 3) {
-        char fb[700];
-        snprintf(fb, sizeof(fb), "%s/share/font/AlibabaPuHuiTi-3-55-Regular.ttf", sys_root());
-        if (access(fb, R_OK) != 0)
-            snprintf(fb, sizeof(fb), "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf");
-        if (access(fb, R_OK) != 0)
-            snprintf(fb, sizeof(fb), "%s/share/font/DejaVuSans.ttf", sys_root());
-        gfx_font_set_fallback(fb);
-    } else {
-        gfx_font_set_fallback(NULL);
-    }
-    if (font_try_load(idx) != 0 && idx != 0) {
+    if (idx < 0 || idx >= g_font_profile_count) idx = CFG_FONT_DEFAULT;
+    /* Both pixel fonts cover Latin/symbols; Chinese glyphs come from the
+     * bundled Alibaba PuHuiTi fallback (same glyphs in every font profile). */
+    char fb[700];
+    snprintf(fb, sizeof(fb), "%s/share/font/AlibabaPuHuiTi-3-55-Regular.ttf", sys_root());
+    if (access(fb, R_OK) != 0)
+        snprintf(fb, sizeof(fb), "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf");
+    if (access(fb, R_OK) != 0)
+        snprintf(fb, sizeof(fb), "%s/share/font/DejaVuSans.ttf", sys_root());
+    if (access(fb, R_OK) == 0) gfx_font_set_fallback(fb);
+    else gfx_font_set_fallback(NULL);
+    if (font_try_load(idx) != 0 && idx != CFG_FONT_DEFAULT) {
         if (font_try_load(0) != 0) {
             char fb[700];
             snprintf(fb, sizeof(fb), "%s/share/font/AlibabaPuHuiTi-3-55-Regular.ttf", sys_root());
@@ -4232,20 +4230,20 @@ static void render_items(long long now)
             gfx_circle(kx, cy, 5.4f, RGB565(10, 18, 31), 220);
             gfx_circle(kx, cy, 4.8f, C_TEXT, 255);
             if (sel) gfx_circle_stroke(kx, cy, 5.8f, 1.2f, C_ACCENT, 255);
-            draw_text_fit_cy(304, cy, val, 11.5f, 44.0f, sel ? C_TEXT : C_DIM, 255, 2);
+            draw_text_fit_cy(304, cy, val, 13.2f, 44.0f, sel ? C_TEXT : C_DIM, 255, 2);
         } else if (it->type == T_TOGGLE) {
             int on = item_toggle_get(it->id);
-            draw_text_fit_cy(274, cy, val, 11.2f, 60.0f, C_DIM, 255, 2);
+            draw_text_fit_cy(274, cy, val, 13.2f, 60.0f, sel ? C_TEXT : C_DIM, 255, 2);
             float px0 = 282.0f, pw = 24.0f, ph = 14.0f;
             gfx_rrect(px0, cy - ph * 0.5f, pw, ph, ph * 0.5f, on ? C_ACCENT : RGB565(33, 49, 75), 255);
             if (!on) gfx_rrect_stroke(px0 + 0.5f, cy - ph * 0.5f + 0.5f, pw - 1, ph - 1, ph * 0.5f - 0.5f, 1.0f, C_CARD_EDGE, 255);
             float kx = on ? px0 + pw - 7.0f : px0 + 7.0f;
             gfx_circle(kx, cy, 5.3f, on ? C_TEXT : C_DIM, 255);
         } else if (it->type == T_TEXT) {
-            draw_text_fit_cy(292, cy, val, 12.2f, 105.0f, sel ? C_TEXT : C_DIM, 255, 2);
+            draw_text_fit_cy(292, cy, val, 13.2f, 105.0f, sel ? C_TEXT : C_DIM, 255, 2);
             gfx_icon(IC_ARROW_RIGHT, 304.0f, cy, 4.8f, C_DIMMER, 255);
         } else if (it->type == T_CHOICE) {
-            draw_text_fit_cy(292, cy, val, 12.2f, 100.0f, sel ? C_TEXT : C_DIM, 255, 2);
+            draw_text_fit_cy(292, cy, val, 13.2f, 118.0f, sel ? C_TEXT : C_DIM, 255, 2);
             gfx_icon(IC_ARROW_RIGHT, 304.0f, cy, 4.8f, C_DIMMER, 255);
         } else {
             gfx_icon(IC_ARROW_RIGHT, 304.0f, cy, 5.0f, C_DIMMER, 255);
