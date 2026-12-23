@@ -103,10 +103,10 @@ Persisted at `~/.config/zero-launcher/conf`:
 
 ```
 lang=0            # 0 Chinese, 1 English
-font=6            # 5 = Pixel UI, 6 = Pixel Mono (default); scale 160 for both
+font=6            # 5 = Pixel UI (160%), 6 = Pixel Mono (120%, default)
 theme=0           # 0 dark, 1 light
 icon_style=0      # 0 color, 1 mono, 2 accent
-scale=160         # UI scale 100-300, step 5 (default: Pixel Mono + 160%)
+scale=120         # UI scale 100-300, step 5 (default: Pixel Mono + 120%)
 dark_time=0       # 0 never, otherwise index in DarkTime options
 external_kb=0
 eth=0
@@ -119,7 +119,7 @@ bar_on=1,1,1,1,1,1,1,1           # top-bar icon visibility
 
 Only the two pixel font profiles are selectable: `Pixel UI` (`font=5`,
 `RGLauncherUI-Pixel.ttf`, 160%) and `Pixel Mono` (`font=6`,
-`RGLauncherUI-PixelMono.ttf`, 160%, default). Chinese glyphs use the bundled
+`RGLauncherUI-PixelMono.ttf`, 120%, default). Chinese glyphs use the bundled
 Alibaba PuHuiTi-3-55-Regular fallback in both profiles. Switching to another
 font automatically applies that font's recommended scale; changing UI scale
 never changes the font. Re-selecting the already active font keeps the current

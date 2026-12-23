@@ -196,7 +196,7 @@ int cfg_lang = 0;
 #define FONT_PROFILE(file, zh, en, scale, id) { (file), (zh), (en), (scale), (id) }
 const FontProfile g_font_profiles[] = {
     FONT_PROFILE("RGLauncherUI-Pixel.ttf",          "像素字体", "Pixel UI",   160, 5),
-    FONT_PROFILE("RGLauncherUI-PixelMono.ttf",      "像素等宽", "Pixel Mono", 160, 6),
+    FONT_PROFILE("RGLauncherUI-PixelMono.ttf",      "像素等宽", "Pixel Mono", 120, 6),
 };
 #undef FONT_PROFILE
 #define FONT_PROFILE_COUNT ((int)(sizeof(g_font_profiles) / sizeof(g_font_profiles[0])))
@@ -204,10 +204,10 @@ _Static_assert(CFG_FONT_DEFAULT >= 0 && CFG_FONT_DEFAULT < FONT_PROFILE_COUNT,
                "CFG_FONT_DEFAULT must point at a valid font profile");
 const int g_font_profile_count = FONT_PROFILE_COUNT;
 
-int cfg_font = CFG_FONT_DEFAULT; /* Pixel Mono + 160% default */
+int cfg_font = CFG_FONT_DEFAULT; /* Pixel Mono + 120% default */
 int cfg_theme = 0;
 int cfg_icon_style = 0;
-int cfg_scale = 160;
+int cfg_scale = 120;
 int cfg_dark_time = 0;
 int cfg_external_kb = 0;
 int cfg_eth_on = 0;
