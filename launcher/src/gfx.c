@@ -915,6 +915,60 @@ void gfx_image_draw_tinted(const GfxImage *im, float x, float y, float w, float 
     image_draw_impl(im, x, y, w, h, alpha, tint, 1);
 }
 
+/* Rotated bilinear image draw used by the iOS-style wiggle edit mode. */
+void gfx_image_draw_rotated_tinted(const GfxImage *im, float cx, float cy, float w, float h,
+                                   float deg, uint8_t alpha, uint16_t tint, int tinted)
+{
+    if (!im || !im->px || alpha == 0 || w <= 0 || h <= 0) return;
+    float rad = deg * (float)M_PI / 180.0f;
+    float co = cosf(rad), si = sinf(rad);
+    float hw = w * 0.5f, hh = h * 0.5f;
+    float ex = fabsf(co) * hw + fabsf(si) * hh + 1.0f;
+    float ey = fabsf(si) * hw + fabsf(co) * hh + 1.0f;
+    int x0 = (int)floorf(cx - ex), y0 = (int)floorf(cy - ey);
+    int x1 = (int)ceilf(cx + ex), y1 = (int)ceilf(cy + ey);
+    if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0;
+    if (x1 > FB_W) x1 = FB_W; if (y1 > FB_H) y1 = FB_H;
+    if (g_clip_on) {
+        if (x0 < g_clip_x0) x0 = g_clip_x0; if (y0 < g_clip_y0) y0 = g_clip_y0;
+        if (x1 > g_clip_x1) x1 = g_clip_x1; if (y1 > g_clip_y1) y1 = g_clip_y1;
+    }
+    float af = alpha / 255.0f;
+    int tr = 0, tg = 0, tb = 0;
+    if (tinted) unpack565(tint, &tr, &tg, &tb);
+    for (int py = y0; py < y1; py++) {
+        for (int px = x0; px < x1; px++) {
+            float dx = (px + 0.5f) - cx, dy = (py + 0.5f) - cy;
+            float u = co * dx + si * dy;
+            float v = -si * dx + co * dy;
+            if (u < -hw || u >= hw || v < -hh || v >= hh) continue;
+            float fx = (u + hw) / w * (float)im->w - 0.5f;
+            float fy = (v + hh) / h * (float)im->h - 0.5f;
+            int ix = (int)floorf(fx), iy = (int)floorf(fy);
+            float tx = fx - ix, ty = fy - iy;
+            int xa = clampi(ix, 0, im->w - 1), xb = clampi(ix + 1, 0, im->w - 1);
+            int ya = clampi(iy, 0, im->h - 1), yb = clampi(iy + 1, 0, im->h - 1);
+            const unsigned char *p00 = im->px + ((size_t)ya * im->w + xa) * 4;
+            const unsigned char *p10 = im->px + ((size_t)ya * im->w + xb) * 4;
+            const unsigned char *p01 = im->px + ((size_t)yb * im->w + xa) * 4;
+            const unsigned char *p11 = im->px + ((size_t)yb * im->w + xb) * 4;
+            float w00 = (1 - tx) * (1 - ty), w10 = tx * (1 - ty), w01 = (1 - tx) * ty, w11 = tx * ty;
+            float a = (p00[3] * w00 + p10[3] * w10 + p01[3] * w01 + p11[3] * w11) / 255.0f;
+            if (a <= 0.004f) continue;
+            float r = p00[0] * w00 + p10[0] * w10 + p01[0] * w01 + p11[0] * w11;
+            float g = p00[1] * w00 + p10[1] * w10 + p01[1] * w01 + p11[1] * w11;
+            float b = p00[2] * w00 + p10[2] * w10 + p01[2] * w01 + p11[2] * w11;
+            if (tinted) {
+                float lum = (0.30f * r + 0.59f * g + 0.11f * b) / 255.0f;
+                float k = 0.25f + 0.75f * lum;
+                r = tr * k; g = tg * k; b = tb * k;
+            }
+            uint16_t col = (uint16_t)((((int)r & 0xF8) << 8) | (((int)g & 0xFC) << 3) | ((int)b >> 3));
+            blendpx(px, py, col, fminf(1.0f, a * af));
+        }
+    }
+}
+
 int gfx_save_ppm(const char *path)
 {
     FILE *f = fopen(path, "wb");

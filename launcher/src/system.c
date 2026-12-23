@@ -199,7 +199,7 @@ int cfg_sound = 1;
 int cfg_bt_named_only = 1;
 int cfg_tab_bar = 1; /* home Tab focuses top bar; off => Up focuses top bar */
 /* Values match QS_* in app.c: settings,bright,vol,bt,wifi,batt,power,clock. */
-int cfg_bar_order[CFG_BAR_MAX] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+int cfg_bar_order[CFG_BAR_MAX] = { 1, 8, 2, 3, 4, 5, 6, 7 };
 int cfg_bar_on[CFG_BAR_MAX] = { 1, 1, 1, 1, 1, 1, 1, 1 };
 
 static const int g_dark_secs[] = { 0, 10, 30, 60, 120, 180, 300 };
@@ -212,8 +212,11 @@ int cfg_dark_seconds(void)
 
 void cfg_load(void)
 {
-    static const int bar_def[CFG_BAR_MAX] = { 1, 2, 3, 4, 5, 6, 7, 8 };
-    for (int i = 0; i < CFG_BAR_MAX; i++) { cfg_bar_order[i] = bar_def[i]; cfg_bar_on[i] = 1; }
+    static const int bar_def_legacy[CFG_BAR_MAX] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+    int raw_order[CFG_BAR_MAX] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+    int raw_on[CFG_BAR_MAX] = { 1, 1, 1, 1, 1, 1, 1, 1 };
+    int have_order = 0, have_on = 0;
+    for (int i = 0; i < CFG_BAR_MAX; i++) { cfg_bar_order[i] = bar_def_legacy[i]; cfg_bar_on[i] = 1; }
     const char *e = getenv("ZERO_LAUNCHER_LANG");
     if (e && (strcmp(e, "en") == 0 || strcmp(e, "EN") == 0)) cfg_lang = 1;
     if (!g_cfg_path[0]) {
@@ -255,7 +258,7 @@ void cfg_load(void)
             if (ok && *p == 0) {
                 for (int x = 1; x <= CFG_BAR_MAX; x++)
                     if (!seen[x] && n < CFG_BAR_MAX) vals[n++] = x;
-                if (n == CFG_BAR_MAX) for (int i = 0; i < CFG_BAR_MAX; i++) cfg_bar_order[i] = vals[i];
+                if (n == CFG_BAR_MAX) { for (int i = 0; i < CFG_BAR_MAX; i++) raw_order[i] = vals[i]; have_order = 1; }
             }
         } else if (strcmp(k, "bar_on") == 0) {
             int vals[CFG_BAR_MAX], n = 0, ok = 1;
@@ -267,9 +270,39 @@ void cfg_load(void)
                 vals[n++] = *p++ - '0';
             }
             while (*p == ' ' || *p == ',') p++;
-            if (ok && *p == 0 && n == CFG_BAR_MAX)
-                for (int i = 0; i < CFG_BAR_MAX; i++) cfg_bar_on[i] = vals[i];
+            if (ok && *p == 0 && n == CFG_BAR_MAX) {
+                for (int i = 0; i < CFG_BAR_MAX; i++) raw_on[i] = vals[i];
+                have_on = 1;
+            }
         }
+    }
+    /* Persisted files from older builds stored a legacy positional order
+     * (1,2,...,8) where focus/editor order disagreed with the right-hand
+     * icon cluster.  Canonicalize to visual left-to-right focus order:
+     * Settings (far left), Clock (centre), then movable icons in their
+     * previous relative order.  Visibility was positional, so migrate it
+     * by component id before rebuilding the arrays. */
+    int on_by_id[CFG_BAR_MAX + 1];
+    for (int i = 0; i <= CFG_BAR_MAX; i++) on_by_id[i] = 1;
+    if (have_on) {
+        for (int i = 0; i < CFG_BAR_MAX; i++) {
+            int id = raw_order[i];
+            if (id >= 1 && id <= CFG_BAR_MAX) on_by_id[id] = raw_on[i] ? 1 : 0;
+        }
+    }
+    (void)have_order;
+    cfg_bar_order[0] = 1;
+    cfg_bar_order[1] = 8;
+    int pos = 2;
+    for (int i = 0; i < CFG_BAR_MAX; i++) {
+        int id = raw_order[i];
+        if (id != 1 && id != 8 && pos < CFG_BAR_MAX) cfg_bar_order[pos++] = id;
+    }
+    cfg_bar_on[0] = 1;
+    cfg_bar_on[1] = 1;
+    for (int i = 2; i < CFG_BAR_MAX; i++) {
+        int id = cfg_bar_order[i];
+        cfg_bar_on[i] = (id >= 1 && id <= CFG_BAR_MAX) ? on_by_id[id] : 1;
     }
     /* Settings (ZERO) and Clock/Calendar are fixed and always visible. */
     for (int i = 0; i < CFG_BAR_MAX; i++)

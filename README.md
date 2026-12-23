@@ -50,12 +50,21 @@ The device build uses `aarch64-linux-gnu-gcc -static` and requires the
 
 ## Controls (summary)
 
-- Home: Left/Right browse carousel; `OK` (Enter) opens; `Space` opens app edit
-  menu (Open / Add or Remove from Carousel / Move Left / Move Right); Down
-  opens the full drawer; Tab (or Up when the Tab toggle is off) focuses the
-  top bar; `SYM` opens the top-bar icon editor.
-- Drawer: arrows select; `Space` app management; `OK` opens; Up at the top row
-  closes the drawer; Esc/Back closes.
+- Home: Left/Right browse carousel; `OK` (Enter) opens; tap `Space` to open
+  the 3-item app edit menu (Open / Add or Remove from Carousel / Move Position).
+  Hold `Space` for 3 seconds to enter wiggle Move Position mode directly:
+  Left/Right reorder around the centred app, `OK` drops and saves, Esc cancels
+  and restores the previous order. Down opens the full drawer; Tab (or Up
+  when the Tab toggle is off) focuses the top bar; `SYM` opens the top-bar
+  icon editor. A 3-second circular countdown appears below the top-right
+  status icons while a long press is armed (updated every 100 ms).
+- Drawer: Up/Down pages vertically within the same column across the 5×2 grid
+  (a shorter target page lands on its last app); Up on the top row or Esc
+  closes; Left/Right and `OK` operate as usual; tap `Space` opens the same
+  edit menu; `OK` opens the app. Holding `Space` starts Move Position only if
+  the app is in the carousel, otherwise a toast asks to add it first.
+- Move Position mode: the selected app stays centred while neighbours swap;
+  icons wiggle; footer shows Move / Drop / Cancel.
 - Settings: arrow keys navigate (lists wrap around); Left/Right adjusts
   sliders/choices; `OK` confirms; Esc/Back returns.
 - Top bar: Left/Right cycles visible quick icons; `OK` opens the quick panel;
@@ -65,7 +74,7 @@ The device build uses `aarch64-linux-gnu-gcc -static` and requires the
   moves movable icons; Esc closes. Settings and Clock are fixed/protected.
 - CLI / Python: type on the Cardputer keyboard; arrows/Home/End/Tab/Backspace
   and Ctrl+letter are forwarded to the PTY; PageUp/PageDown scroll back;
-  hold Esc for 5 seconds to close the terminal. After the shell/Python exits,
+  hold Esc for 3 seconds to close the terminal. After the shell/Python exits,
   press any key to return to the launcher.
 
 ## Device deployment
@@ -104,13 +113,20 @@ eth=0
 sound=1           # official key sound effects
 bt_named_only=1   # hide unnamed/MAC-like Bluetooth devices
 tab_bar=0         # 1 = Tab focuses top bar, 0 = Up focuses top bar
-bar_order=1,2,3,4,5,6,7,8        # top-bar icon IDs in order
+bar_order=1,8,2,3,4,5,6,7        # top-bar icon IDs in visual order
 bar_on=1,1,1,1,1,1,1,1           # top-bar icon visibility
 ```
 
-Top-bar IDs: 1 Settings, 2 Brightness, 3 Volume, 4 Bluetooth, 5 Wi-Fi,
-6 Battery, 7 Power, 8 Clock/Calendar. IDs 1 and 8 are fixed-position and
-cannot be hidden.
+Top-bar IDs: 1 Settings (far left), 2 Brightness, 3 Volume, 4 Bluetooth,
+5 Wi-Fi, 6 Battery, 7 Power, 8 Clock/Calendar (centre). IDs 1 and 8 are
+fixed-position and cannot be hidden. The array is stored in visual
+left-to-right focus order; older configs are migrated by component ID so
+focus order, displayed order and visibility stay consistent. The six movable
+controls sit to the right of the clock; their spacing is computed from actual
+icon bounds at every UI scale, with only a small gap and fallback shrink if a
+scale leaves insufficient room. Disabled radios and muted audio use the same
+dim colour as disabled Wi-Fi; active controls use normal text colour.
+
 
 Carousel curation is persisted separately at
 `~/.config/zero-launcher/apps.conf`:

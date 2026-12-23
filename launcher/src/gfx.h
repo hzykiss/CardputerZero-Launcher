@@ -63,6 +63,7 @@ GfxImage *gfx_image_load(const char *path, int size);
 void      gfx_image_free(GfxImage *im);
 void      gfx_image_draw(const GfxImage *im, float x, float y, float w, float h, uint8_t alpha);
 void      gfx_image_draw_tinted(const GfxImage *im, float x, float y, float w, float h, uint8_t alpha, uint16_t tint);
+void      gfx_image_draw_rotated_tinted(const GfxImage *im, float cx, float cy, float w, float h, float deg, uint8_t alpha, uint16_t tint, int tinted);
 
 /* ---- misc ---- */
 int  gfx_save_ppm(const char *path);
