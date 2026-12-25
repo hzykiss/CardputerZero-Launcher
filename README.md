@@ -68,11 +68,10 @@ The device build uses `aarch64-linux-gnu-gcc -static` and requires the
   the app is in the carousel, otherwise a toast asks to add it first.
 - Drawer labels: only the selected (highlighted) app scrolls its long name;
   other long names are truncated with an ellipsis.
-- Drawer search & recents: type any printable character to filter all apps
-  by name/file (case-insensitive); Backspace or Esc clears the query before
-  closing; recently launched apps are moved to the front of the drawer. While
-  a query is active, Space is a literal character. Search and recents live in
-  the same full-app drawer; the carousel remains independently curated.
+- Drawer & recents: recently launched apps are moved to the front of the full
+  app drawer; arrow keys (including the F/X/Z/C aliases) move the selection,
+  Space opens the app menu, and Esc/Backspace closes the drawer. The drawer
+  has no search mode; the carousel remains independently curated.
 - Move Position mode: the selected app stays centred while neighbours swap;
   Left/Right wrap across the ends; Del removes the current app from the
   carousel (the full drawer keeps it); icons wiggle; footer shows Move /
@@ -125,8 +124,8 @@ The device build uses `aarch64-linux-gnu-gcc -static` and requires the
   saved networks; Space in the scanned list triggers a manual rescan; saved networks accept OK to activate or Space (with
   confirmation) to forget. Bluetooth paired list uses OK to connect/disconnect
   and Space (with confirmation) to unpair/remove; scanning list OK connects.
-- Text fields: F/X/Z/C always type literal letters in every text input page,
-  drawer search and terminal find box (only real arrow keys navigate/cursor);
+- Text fields: F/X/Z/C always type literal letters in every text input page
+  and terminal find box (only real arrow keys navigate/cursor);
   cursor editing with Left/Right/Home/End, insert/delete at the cursor; Ctrl+U clears the whole line, Ctrl+W deletes the previous word,
   Ctrl+C/V copies/pastes the whole buffer, Ctrl+R or Tab toggles password
   visibility; holding Backspace repeats deletion. Battery info includes design

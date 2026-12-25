@@ -846,54 +846,15 @@ static int car_index_of(int app_idx)
  * drawer still exposes every installed application. */
 static int g_recent_ids[8];
 static int g_recent_n = 0;
-static char g_draw_search[32];
-static int g_draw_filter[MAX_APPS];
-static int g_draw_filter_n = 0;
-
-static int ascii_ci_contains(const char *hay, const char *needle)
-{
-    if (!needle || !*needle) return 1;
-    if (!hay) return 0;
-    size_t nl = strlen(needle);
-    for (const char *p = hay; *p; p++) {
-        size_t i = 0;
-        while (i < nl && p[i] &&
-               tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i])) i++;
-        if (i == nl) return 1;
-    }
-    return 0;
-}
-
-static void drawer_filter_rebuild(void)
-{
-    g_draw_filter_n = 0;
-    if (!g_draw_search[0]) return;
-    for (int i = 0; i < g_draw_n && g_draw_filter_n < MAX_APPS; i++) {
-        const AppEntry *a = &g_apps[g_draw_ids[i]];
-        if (ascii_ci_contains(app_display_name(a), g_draw_search) ||
-            ascii_ci_contains(a->name, g_draw_search) ||
-            ascii_ci_contains(a->name_zh, g_draw_search) ||
-            ascii_ci_contains(a->file, g_draw_search))
-            g_draw_filter[g_draw_filter_n++] = g_draw_ids[i];
-    }
-}
-
 static int drawer_count(void)
 {
-    return g_draw_search[0] ? g_draw_filter_n : g_draw_n;
+    return g_draw_n;
 }
 
 static int drawer_app_at(int pos)
 {
     if (pos < 0) return -1;
-    if (g_draw_search[0]) return pos < g_draw_filter_n ? g_draw_filter[pos] : -1;
     return pos < g_draw_n ? g_draw_ids[pos] : -1;
-}
-
-static void drawer_search_clear(void)
-{
-    g_draw_search[0] = 0;
-    g_draw_filter_n = 0;
 }
 
 static void recent_record(int app_idx)
@@ -926,7 +887,6 @@ static void rebuild_drawer(void)
         for (int j = 0; j < g_draw_n; j++) if (g_draw_ids[j] == i) { dup = 1; break; }
         if (!dup) g_draw_ids[g_draw_n++] = i;
     }
-    drawer_filter_rebuild();
     int n = drawer_count();
     if (g_drawer_sel >= n) g_drawer_sel = n > 0 ? n - 1 : 0;
     if (g_drawer_sel < 0) g_drawer_sel = 0;
@@ -1762,7 +1722,6 @@ static void home_overlay_reset(void)
     g_lp_t0 = 0;
     g_lp_ui_next = 0;
     g_drawer_open = 0;
-    drawer_search_clear();
     g_drawer_sel = 0;
     g_bar_focus = 0;
     g_quick_kind = 0;
@@ -2161,9 +2120,8 @@ static void draw_drawer_overlay(long long now)
     int page = n > 0 ? sel / per : 0;
     if (page >= pages && pages > 0) page = pages - 1;
     char hdr[64];
-    if (g_draw_search[0]) snprintf(hdr, sizeof(hdr), "%s: %s_", L("搜索", "Search"), g_draw_search);
-    else snprintf(hdr, sizeof(hdr), "%s", L("全部应用", "All Apps"));
-    draw_text_fit_cy(16, 39.0f + oy, hdr, UI_FS, 232.0f, g_draw_search[0] ? C_TEXT : C_DIM, 255, 0);
+    snprintf(hdr, sizeof(hdr), "%s", L("全部应用", "All Apps"));
+    draw_text_fit_cy(16, 39.0f + oy, hdr, UI_FS, 232.0f, C_DIM, 255, 0);
     if (n > 0) {
         char pgbuf[24];
         snprintf(pgbuf, sizeof(pgbuf), "%d / %d", page + 1, pages);
@@ -2171,7 +2129,7 @@ static void draw_drawer_overlay(long long now)
     }
     gfx_line(14, 46.0f + oy, 306, 46.0f + oy, 1.0f, C_CARD_EDGE, 170);
     if (n <= 0) {
-        draw_text_fit_cy(160, 85.0f + oy, L("没有匹配的应用", "No matching apps"),
+        draw_text_fit_cy(160, 85.0f + oy, L("没有应用", "No apps"),
                          UI_FS, 260.0f, C_DIM, 255, 1);
         return;
     }
@@ -2232,7 +2190,7 @@ static void render_home(long long now)
     const char *bar_title = NULL;
     char qbuf[128];
     if (g_move_mode) bar_title = L("移动位置", "Move");
-    else if (g_drawer_open) bar_title = g_draw_search[0] ? L("搜索", "Search") : L("应用", "Apps");
+    else if (g_drawer_open) bar_title = L("应用", "Apps");
     else if (g_bar_focus) {
         qs_value_label(g_bar_focus, qbuf, sizeof(qbuf));
         bar_title = qbuf;
@@ -4633,9 +4591,7 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
     if (press == 1) {
         if (enter) audio_play(SND_ENTER);
         else if (esc || back) audio_play(SND_BACK);
-        else if ((up || down || left || right || tab) &&
-                 !(g_drawer_open && (code == 33 || code == 45 || code == 44 || code == 46)))
-            audio_play(SND_SWITCH);
+        else if (up || down || left || right || tab) audio_play(SND_SWITCH);
     }
 
     switch (p->kind) {
@@ -4720,49 +4676,27 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
             int n = drawer_count();
             if (n > 0) g_drawer_sel = clampi(g_drawer_sel, 0, n - 1);
             int is_back = (code == 14 || code == 111);
-            if (press == 1 && esc) {
-                if (g_draw_search[0]) {
-                    drawer_search_clear();
-                    rebuild_drawer();
-                    g_drawer_sel = 0;
-                    g_drawer_t0 = now;
-                    audio_play(SND_BACK);
-                    return 1;
-                }
-                g_drawer_open = 0;
-                g_drawer_sel = 0;
-                return 1;
-            }
-            if (press == 1 && is_back) {
-                if (g_draw_search[0]) {
-                    size_t l = strlen(g_draw_search);
-                    if (l > 0) g_draw_search[l - 1] = 0;
-                    drawer_filter_rebuild();
-                    g_drawer_sel = 0;
-                    g_drawer_t0 = now;
-                    audio_play(SND_KEY_ENTER);
-                    return 1;
-                }
+            if (press == 1 && (esc || is_back)) {
                 g_drawer_open = 0;
                 g_drawer_sel = 0;
                 return 1;
             }
             if (n > 0) {
-                if (rleft && g_drawer_sel > 0) { g_drawer_sel--; g_drawer_t0 = now; return 1; }
-                if (rright && g_drawer_sel < n - 1) { g_drawer_sel++; g_drawer_t0 = now; return 1; }
-                if (rup) {
+                if (left && g_drawer_sel > 0) { g_drawer_sel--; g_drawer_t0 = now; return 1; }
+                if (right && g_drawer_sel < n - 1) { g_drawer_sel++; g_drawer_t0 = now; return 1; }
+                if (up) {
                     if (g_drawer_sel >= 5) { g_drawer_sel -= 5; g_drawer_t0 = now; }
                     else { g_drawer_open = 0; g_drawer_sel = 0; }
                     return 1;
                 }
-                if (rdown) {
+                if (down) {
                     int target = g_drawer_sel + 5;
                     if (target >= n) target = n - 1;
                     g_drawer_sel = target;
                     g_drawer_t0 = now;
                     return 1;
                 }
-                if (space && press == 1 && !g_draw_search[0]) {
+                if (space && press == 1) {
                     if (!g_lp_state) {
                         g_lp_state = 1;
                         g_lp_code = 57;
@@ -4778,21 +4712,6 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
                     g_drawer_open = 0;
                     g_drawer_sel = 0;
                     home_activate(app, now);
-                    return 1;
-                }
-            }
-            if (press == 1 && !ctrl && !alt) {
-                char c = (space && g_draw_search[0]) ? ' ' : char_for_key(code, shift, caps);
-                if (c && (g_draw_search[0] || code != 57)) {
-                    size_t l = strlen(g_draw_search);
-                    if (l + 1 < sizeof(g_draw_search)) {
-                        g_draw_search[l] = c;
-                        g_draw_search[l + 1] = 0;
-                        drawer_filter_rebuild();
-                        g_drawer_sel = 0;
-                        g_drawer_t0 = now;
-                        audio_play(SND_KEY_ENTER);
-                    }
                     return 1;
                 }
             }
@@ -4925,7 +4844,6 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
         if (up && !cfg_tab_bar) { g_bar_focus = QS_SETTINGS; return 1; }
         if (down && g_app_n > 0 && g_draw_n > 0) {
             /* Entering the drawer always starts at the first app of page 1. */
-            drawer_search_clear();
             g_drawer_open = 1;
             g_drawer_anim = 0.0f;
             g_drawer_sel = 0;
@@ -7001,14 +6919,8 @@ int app_sim_screen(const char *name)
     if (!strcmp(name, "help")) { g_help_open = 1; return 1; }
     if (!strcmp(name, "osd")) { osd_show(now - 300, 1, 70); g_osd_until = now + 1100; return 1; }
     if (!strcmp(name, "wifi_off")) { sys_wifi_set_enabled(0); status_refresh_light(); return 1; }
-    if (!strcmp(name, "drawer")) { drawer_search_clear(); rebuild_drawer(); g_drawer_open = 1; g_drawer_anim = 1.0f; g_drawer_sel = 0; g_drawer_t0 = now; return 1; }
+    if (!strcmp(name, "drawer")) { rebuild_drawer(); g_drawer_open = 1; g_drawer_anim = 1.0f; g_drawer_sel = 0; g_drawer_t0 = now; return 1; }
     if (!strcmp(name, "drawer2")) { g_drawer_open = 1; g_drawer_anim = 1.0f; g_drawer_sel = g_draw_n > 12 ? 12 : (g_draw_n > 0 ? g_draw_n - 1 : 0); g_drawer_t0 = now; return 1; }
-    if (!strcmp(name, "drawer_search")) {
-        drawer_search_clear();
-        snprintf(g_draw_search, sizeof(g_draw_search), "e");
-        drawer_filter_rebuild();
-        g_drawer_open = 1; g_drawer_anim = 1.0f; g_drawer_sel = 0; g_drawer_t0 = now; return 1;
-    }
     if (!strcmp(name, "drawer_scroll")) {
         g_drawer_open = 1; g_drawer_anim = 1.0f;
         g_drawer_sel = g_draw_n > 12 ? 12 : (g_draw_n > 0 ? g_draw_n - 1 : 0);
