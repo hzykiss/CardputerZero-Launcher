@@ -304,8 +304,6 @@ static int device_main(void)
 
 int main(int argc, char **argv)
 {
-    for (int i = 1; i < argc; i++)
-        if (strcmp(argv[i], "--from-official") == 0) { setenv("ZERO_FROM_OFFICIAL", "1", 1); break; }
     if (argc >= 3 && strcmp(argv[1], "--sim") == 0) {
         const char *screen = argc >= 4 ? argv[3] : "home";
         /* usage: launcher --sim <out.ppm> <screen> [zh|en] */

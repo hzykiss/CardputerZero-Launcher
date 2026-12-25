@@ -73,7 +73,7 @@ enum {
     IT_TIME_INFO, IT_NTP, IT_TIME_MANUAL,
     IT_ADB, IT_ADB_GUIDE, IT_USER_INFO,
     IT_DEVICE, IT_LANG, IT_STORAGE, IT_ABOUT, IT_REBOOT, IT_SHUTDOWN,
-    IT_TAB_TOPBAR, IT_SWITCH_OFFICIAL
+    IT_BRAND, IT_TAB_TOPBAR, IT_SWITCH_OFFICIAL
 };
 
 enum { T_SLIDER, T_TOGGLE, T_CHOICE, T_TEXT, T_ACTION };
@@ -145,6 +145,7 @@ static const ItemDef items_sys[] = {
     { IT_SHUTDOWN, T_ACTION, "关机",         "Shutdown"        },
 };
 static const ItemDef items_launcher[] = {
+    { IT_BRAND, T_TEXT, "左上角名称", "Top-left Name" },
     { IT_TAB_TOPBAR, T_TOGGLE, "Tab 进入顶栏", "Tab Opens Top Bar" },
     { IT_SWITCH_OFFICIAL, T_ACTION, "切换到官方桌面", "Official Desktop" },
 };
@@ -172,7 +173,7 @@ enum {
     PAGE_SSH, PAGE_IPINFO, PAGE_SNAKE, PAGE_TANK
 };
 enum { INFO_BATTERY = 1, INFO_ETH, INFO_TIME, INFO_STORAGE, INFO_ABOUT, INFO_DEVICE, INFO_USER, INFO_ADB };
-enum { TXT_BT_ALIAS = 1, TXT_WIFI_PASS, TXT_HIDDEN_SSID, TXT_HIDDEN_PASS };
+enum { TXT_BT_ALIAS = 1, TXT_WIFI_PASS, TXT_HIDDEN_SSID, TXT_HIDDEN_PASS, TXT_BRAND };
 enum { CA_REBOOT = 1, CA_SHUTDOWN, CA_TIME };
 
 typedef struct {
@@ -246,6 +247,7 @@ enum { QS_SETTINGS = 1, QS_BRIGHT, QS_VOL, QS_BT, QS_WIFI, QS_BATT, QS_POWER, QS
 #define QS_TOTAL (QS_COUNT - 1) /* match CFG_BAR_MAX */
 static int g_drawer_open = 0;
 static int g_drawer_sel = 0;
+static long long g_drawer_t0 = 0;
 static int g_bar_focus = 0;
 static int g_quick_kind = 0;
 static int g_quick_row = 0;
@@ -291,6 +293,8 @@ typedef struct {
 static TankGame g_tank;
 
 /* text input */
+static const char *brand_name(void);
+static int text_input_limit(void);
 static int g_text_kind = 0;
 static char g_text_buf[80];
 static int g_text_len = 0;
@@ -1479,12 +1483,14 @@ static void draw_topbar(const char *title, long long now)
         clock_half = (float)gfx_text_w(clk, UI_FS) * 0.5f;
     }
     if (bar_item_visible(QS_SETTINGS)) {
+        const char *brand = brand_name();
+        float brand_w = (float)gfx_text_w(brand, UI_FS);
         if (g_bar_focus == QS_SETTINGS) {
-            gfx_rrect(5.5f, 4.5f, 32.5f, 18.0f, 7.0f, C_HL, 255);
-            gfx_rrect_stroke(5.5f, 4.5f, 32.5f, 18.0f, 7.0f, 1.0f, C_ACCENT, 235);
+            gfx_rrect(5.5f, 4.5f, brand_w + 15.0f, 18.0f, 7.0f, C_HL, 255);
+            gfx_rrect_stroke(5.5f, 4.5f, brand_w + 15.0f, 18.0f, 7.0f, 1.0f, C_ACCENT, 235);
         }
-        draw_text_cy(tx, tcy, "ZERO", UI_FS, C_YELLOW, 255, 0);
-        tx += gfx_text_w("ZERO", UI_FS);
+        draw_text_cy(tx, tcy, brand, UI_FS, C_YELLOW, 255, 0);
+        tx += gfx_text_w(brand, UI_FS);
         if (title && *title) {
             draw_text_cy(tx, tcy, "/", UI_FS, C_DIMMER, 255, 0);
             tx += gfx_text_w("/", UI_FS) + 2;
@@ -1911,6 +1917,43 @@ static void draw_app_icon(const GfxImage *im, float x, float y, float w, float h
     else gfx_image_draw(im, x, y, w, h, alpha);
 }
 
+#define DRAWER_LABEL_MAXW 53.0f
+static void draw_drawer_label(float cx, float cy, const char *s, uint16_t col, long long now)
+{
+    float tw = (float)gfx_text_w(s, UI_FS);
+    if (tw <= DRAWER_LABEL_MAXW) {
+        draw_text_fit_cy((int)cx, cy, s, UI_FS, DRAWER_LABEL_MAXW, col, 255, 1);
+        return;
+    }
+    float left = cx - DRAWER_LABEL_MAXW * 0.5f;
+    long long base = g_drawer_t0 ? g_drawer_t0 : now;
+    float e = (float)(now - base) / 1000.0f;
+    if (e < 0.0f) e = 0.0f;
+    const float delay = 0.7f, speed = 28.0f, gap = 20.0f;
+    float cycle = tw + gap;
+    float off = 0.0f;
+    if (e > delay) off = fmodf((e - delay) * speed, cycle);
+    gfx_set_clip(left, cy - 9.0f, DRAWER_LABEL_MAXW, 18.0f);
+    draw_text_cy((int)lroundf(left - off), cy, s, UI_FS, col, 255, 0);
+    gfx_reset_clip();
+}
+
+static int drawer_marquee_active(void)
+{
+    int n = g_draw_n;
+    if (n <= 0) return 0;
+    int sel = clampi(g_drawer_sel, 0, n - 1);
+    int page = sel / 10;
+    int start = page * 10;
+    for (int i = 0; i < 10; i++) {
+        int idx = start + i;
+        if (idx >= n) break;
+        const AppEntry *a = &g_apps[g_draw_ids[idx]];
+        if ((float)gfx_text_w(app_display_name(a), UI_FS) > DRAWER_LABEL_MAXW + 0.5f) return 1;
+    }
+    return 0;
+}
+
 static void draw_drawer_overlay(long long now)
 {
     (void)now;
@@ -1952,8 +1995,7 @@ static void draw_drawer_overlay(long long now)
         float isz = 27.0f;
         if (im) draw_app_icon(im, cx - isz * 0.5f, ry + 3.0f, isz, isz, 255);
         else gfx_rrect(cx - 13.5f, ry + 3.0f, 27.0f, 27.0f, 5.0f, C_HL, 255);
-        draw_text_fit_cy((int)cx, ry + 36.2f, app_display_name(a), UI_FS, 53.0f,
-                         is_sel ? C_TEXT : C_DIM, 255, 1);
+        draw_drawer_label(cx, ry + 36.2f, app_display_name(a), is_sel ? C_TEXT : C_DIM, now);
     }
 }
 
@@ -2572,6 +2614,10 @@ static void open_choice(int cat, int item_idx, long long now)
     push_page(&p);
 }
 
+static const char *brand_name(void) { return cfg_brand[0] ? cfg_brand : "ZERO"; }
+#define BRAND_MAX_LEN 12
+static int text_input_limit(void) { return g_text_kind == TXT_BRAND ? BRAND_MAX_LEN : 63; }
+
 static void open_text(int kind, const char *title, const char *label, const char *prefill, const char *hint, long long now)
 {
     (void)now;
@@ -2579,7 +2625,8 @@ static void open_text(int kind, const char *title, const char *label, const char
     snprintf(g_text_title, sizeof(g_text_title), "%s", title);
     snprintf(g_text_label, sizeof(g_text_label), "%s", label);
     snprintf(g_text_hint, sizeof(g_text_hint), "%s", hint);
-    snprintf(g_text_buf, sizeof(g_text_buf), "%s", prefill ? prefill : "");
+    int tlim = text_input_limit();
+    snprintf(g_text_buf, sizeof(g_text_buf), "%.*s", tlim, prefill ? prefill : "");
     g_text_len = (int)strlen(g_text_buf);
     g_text_blink = 1;
     g_text_blink_t = now;
@@ -3209,16 +3256,12 @@ static void do_item_action(int id, const ItemDef *it, long long now)
     case IT_REBOOT: open_confirm(CA_REBOOT); break;
     case IT_SHUTDOWN: open_confirm(CA_SHUTDOWN); break;
     case IT_SWITCH_OFFICIAL: {
-        if (getenv("ZERO_FROM_OFFICIAL")) {
-            exit(0);
-        }
         home_overlay_reset();
         g_busy = L("正在切换…", "Switching…");
         if (sys_present_cb) sys_present_cb();
-        int rc = sys_launch("/usr/share/APPLaunch/bin/M5CardputerZero-APPLaunch");
+        (void)sys_launch("/usr/share/APPLaunch/bin/M5CardputerZero-APPLaunch");
         g_busy = NULL;
         if (sys_drain_input_cb) sys_drain_input_cb();
-        if (rc != 0) toast_set(now, "%s", L("无法启动官方桌面", "Cannot start official desktop"));
         status_refresh_heavy(now, 1);
         break;
     }
@@ -3236,6 +3279,9 @@ static void item_enter(Page *p, long long now)
         if (it->id == IT_BT_ALIAS) {
             open_text(TXT_BT_ALIAS, L("蓝牙别名", "Alias"), L("蓝牙名称", "Bluetooth name"),
                       g_s.bt.alias, L("其他设备搜索时显示的名称", "Name shown to other devices"), now);
+        } else if (it->id == IT_BRAND) {
+            open_text(TXT_BRAND, L("左上角名称", "Top-left Name"), L("顶栏名称", "Top-bar name"),
+                      cfg_brand, L("显示在顶栏左上角的文字", "Text shown at the top-left"), now);
         }
         break;
     case T_ACTION: do_item_action(it->id, it, now); break;
@@ -3354,8 +3400,15 @@ static int term_key_bytes(int code, int shift, int ctrl, int caps, char *out, si
 
 static void text_apply(long long now)
 {
+    if (g_text_len > text_input_limit()) g_text_len = text_input_limit();
     g_text_buf[g_text_len] = 0;
-    if (g_text_kind == TXT_BT_ALIAS) {
+    if (g_text_kind == TXT_BRAND) {
+        if (g_text_len == 0) { toast_set(now, "%s", L("名称不能为空", "Name cannot be empty")); return; }
+        snprintf(cfg_brand, sizeof(cfg_brand), "%s", g_text_buf);
+        cfg_save();
+        toast_set(now, "%s", L("名称已更新", "Name updated"));
+        pop_page();
+    } else if (g_text_kind == TXT_BT_ALIAS) {
         if (g_text_len == 0) { toast_set(now, "%s", L("名称不能为空", "Name cannot be empty")); return; }
         int rc = sys_bt_set_alias(g_text_buf);
         BtInfo bi;
@@ -3512,12 +3565,12 @@ static void brightness_change(int delta, long long now)
 
 static void open_manage_menu(int app, int surface, long long now)
 {
-    (void)now;
     if (app < 0 || app >= g_app_n) return;
     g_app_menu_app = app;
     g_app_menu_sel = 0;
     g_app_menu_open = 1;
     if (surface == 2) {
+        if (!g_drawer_open) g_drawer_t0 = now;
         g_drawer_open = 1;
         g_drawer_anim = 1.0f;
         g_bar_focus = 0;
@@ -3813,7 +3866,7 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
             return 1;
         }
         char c = char_for_key(code, shift, caps);
-        if (c && g_text_len < (int)sizeof(g_text_buf) - 2) {
+        if (c && g_text_len < text_input_limit()) {
             if (press == 1) audio_play(SND_KEY_ENTER);
             g_text_buf[g_text_len++] = c;
             g_text_buf[g_text_len] = 0;
@@ -3908,10 +3961,10 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
             int n = g_draw_n;
             if (n > 0) {
                 g_drawer_sel = clampi(g_drawer_sel, 0, n - 1);
-                if (left && g_drawer_sel > 0) { g_drawer_sel--; return 1; }
-                if (right && g_drawer_sel < n - 1) { g_drawer_sel++; return 1; }
+                if (left && g_drawer_sel > 0) { g_drawer_sel--; g_drawer_t0 = now; return 1; }
+                if (right && g_drawer_sel < n - 1) { g_drawer_sel++; g_drawer_t0 = now; return 1; }
                 if (up) {
-                    if (g_drawer_sel >= 5) g_drawer_sel -= 5;
+                    if (g_drawer_sel >= 5) { g_drawer_sel -= 5; g_drawer_t0 = now; }
                     else g_drawer_open = 0;
                     return 1;
                 }
@@ -3921,6 +3974,7 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
                     int target = g_drawer_sel + 5;
                     if (target >= n) target = n - 1;
                     g_drawer_sel = target;
+                    g_drawer_t0 = now;
                     return 1;
                 }
                 if (space && press == 1) {
@@ -4074,6 +4128,7 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
             g_drawer_open = 1;
             g_drawer_anim = 0.0f;
             g_drawer_sel = 0;
+            g_drawer_t0 = now;
             return 1;
         }
         if (left) { car_move(-1, now); return 1; }
@@ -4301,6 +4356,7 @@ int app_tick(long long now)
 {
     int dirty = 0;
     if (g_move_mode) dirty = 1;
+    if (g_drawer_open && !g_app_menu_open && drawer_marquee_active()) dirty = 1;
     if (g_car_anim) {
         car_eval(now);
         dirty = 1;
@@ -4472,6 +4528,7 @@ int app_poll_ms(long long now)
     if (g_car_anim) return 16;
     long long next = 1000;
     if (g_move_mode) next = 30;
+    if (g_drawer_open && !g_app_menu_open && drawer_marquee_active() && next > 50) next = 50;
     {
         long long rt0; int rdur;
         if (longpress_ring_active(&rt0, &rdur)) {
@@ -4899,6 +4956,7 @@ static void item_display_value(int cat, const ItemDef *it, char *out, size_t n)
         break;
     case T_TEXT:
         if (it->id == IT_BT_ALIAS) snprintf(out, n, "%s", g_s.bt.alias[0] ? g_s.bt.alias : "-");
+        else if (it->id == IT_BRAND) snprintf(out, n, "%s", cfg_brand[0] ? cfg_brand : "ZERO");
         break;
     default: break;
     }
@@ -4923,6 +4981,7 @@ static const char *item_top_title(const ItemDef *it)
     case IT_TIME_MANUAL: return L("设置时间", "Set Time");
     case IT_DEVICE: return L("设备信息", "Device");
     case IT_ABOUT: return L("关于许可", "About");
+    case IT_BRAND: return L("左上角名称", "Top-left Name");
     case IT_TAB_TOPBAR: return L("Tab 顶栏", "Tab Topbar");
     case IT_SWITCH_OFFICIAL: return L("官方桌面", "Official Desktop");
     case IT_DARKTIME: return L("自动熄屏", "Screen Off");
@@ -5088,7 +5147,7 @@ static void render_text(long long now)
     /* character count for non-password */
     if (!masked) {
         char cc[32];
-        snprintf(cc, sizeof(cc), "%d/%d", g_text_len, (int)sizeof(g_text_buf) - 2);
+        snprintf(cc, sizeof(cc), "%d/%d", g_text_len, text_input_limit());
         draw_text_cy(304, 130.0f, cc, UI_FS, C_DIMMER, 255, 2);
     }
     Hint lh[] = { { 0, "Esc", L("取消", "Cancel") } };
@@ -5350,7 +5409,7 @@ static void render_lock(long long now)
     if (g_lock_awake) {
         draw_text_cy(160, 130.0f, L("按 OK 解锁", "Press OK to unlock"), UI_FS, C_ACCENT, 255, 1);
     }
-    draw_text_cy(160, 155.0f, "ZERO", UI_FS, C_YELLOW, 180, 1);
+    draw_text_cy(160, 155.0f, brand_name(), UI_FS, C_YELLOW, 180, 1);
 }
 
 /* ---- embedded terminal ---- */
@@ -5853,8 +5912,19 @@ int app_sim_screen(const char *name)
     g_last_activity = now;
     status_refresh_heavy(now, 1);
     if (!strcmp(name, "home")) return 1;
-    if (!strcmp(name, "drawer")) { g_drawer_open = 1; g_drawer_anim = 1.0f; g_drawer_sel = 0; return 1; }
-    if (!strcmp(name, "drawer2")) { g_drawer_open = 1; g_drawer_anim = 1.0f; g_drawer_sel = g_draw_n > 12 ? 12 : (g_draw_n > 0 ? g_draw_n - 1 : 0); return 1; }
+    if (!strcmp(name, "drawer")) { g_drawer_open = 1; g_drawer_anim = 1.0f; g_drawer_sel = 0; g_drawer_t0 = now; return 1; }
+    if (!strcmp(name, "drawer2")) { g_drawer_open = 1; g_drawer_anim = 1.0f; g_drawer_sel = g_draw_n > 12 ? 12 : (g_draw_n > 0 ? g_draw_n - 1 : 0); g_drawer_t0 = now; return 1; }
+    if (!strcmp(name, "drawer_scroll")) {
+        g_drawer_open = 1; g_drawer_anim = 1.0f;
+        g_drawer_sel = g_draw_n > 12 ? 12 : (g_draw_n > 0 ? g_draw_n - 1 : 0);
+        g_drawer_t0 = now - 1100;
+        return 1;
+    }
+    if (!strcmp(name, "brand")) {
+        snprintf(cfg_brand, sizeof(cfg_brand), "CARD");
+        g_bar_focus = QS_SETTINGS;
+        return 1;
+    }
     if (!strcmp(name, "bar")) { g_bar_focus = QS_BRIGHT; return 1; }
     if (!strcmp(name, "bar_settings")) { g_bar_focus = QS_SETTINGS; return 1; }
     if (!strcmp(name, "bar_edit")) { g_bar_edit_open = 1; g_bar_edit_sel = 1; return 1; }

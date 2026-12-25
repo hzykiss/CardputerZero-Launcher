@@ -216,6 +216,7 @@ int cfg_eth_on = 0;
 int cfg_sound = 1;
 int cfg_bt_named_only = 1;
 int cfg_tab_bar = 1; /* home Tab focuses top bar; off => Up focuses top bar */
+char cfg_brand[24] = "ZERO";
 char cfg_ssh_host[128] = "192.168.1.1";
 char cfg_ssh_port[16] = "22";
 char cfg_ssh_user[128] = "pi";
@@ -238,6 +239,7 @@ void cfg_load(void)
     int raw_on[CFG_BAR_MAX] = { 1, 1, 1, 1, 1, 1, 1, 1 };
     int have_order = 0, have_on = 0;
     for (int i = 0; i < CFG_BAR_MAX; i++) { cfg_bar_order[i] = bar_def_legacy[i]; cfg_bar_on[i] = 1; }
+    snprintf(cfg_brand, sizeof(cfg_brand), "ZERO");
     const char *e = getenv("ZERO_LAUNCHER_LANG");
     if (e && (strcmp(e, "en") == 0 || strcmp(e, "EN") == 0)) cfg_lang = 1;
     if (!g_cfg_path[0]) {
@@ -272,6 +274,7 @@ void cfg_load(void)
         else if (strcmp(k, "sound") == 0) cfg_sound = atoi(v) ? 1 : 0;
         else if (strcmp(k, "bt_named_only") == 0) cfg_bt_named_only = atoi(v) ? 1 : 0;
         else if (strcmp(k, "tab_bar") == 0) cfg_tab_bar = atoi(v) ? 1 : 0;
+        else if (strcmp(k, "brand") == 0 && *v) snprintf(cfg_brand, sizeof(cfg_brand), "%.23s", v);
         else if (strcmp(k, "ssh_host") == 0) snprintf(cfg_ssh_host, sizeof(cfg_ssh_host), "%.127s", v);
         else if (strcmp(k, "ssh_port") == 0) snprintf(cfg_ssh_port, sizeof(cfg_ssh_port), "%.15s", v);
         else if (strcmp(k, "ssh_user") == 0) snprintf(cfg_ssh_user, sizeof(cfg_ssh_user), "%.127s", v);
@@ -364,8 +367,8 @@ void cfg_save(void)
     for (int i = 0; i < CFG_BAR_MAX; i++) fprintf(f, "%s%d", i ? "," : "", cfg_bar_order[i]);
     fprintf(f, "\nbar_on=");
     for (int i = 0; i < CFG_BAR_MAX; i++) fprintf(f, "%s%d", i ? "," : "", cfg_bar_on[i] ? 1 : 0);
-    fprintf(f, "\nssh_host=%s\nssh_port=%s\nssh_user=%s\n",
-            cfg_ssh_host, cfg_ssh_port, cfg_ssh_user);
+    fprintf(f, "\nbrand=%s\nssh_host=%s\nssh_port=%s\nssh_user=%s\n",
+            cfg_brand, cfg_ssh_host, cfg_ssh_port, cfg_ssh_user);
     fclose(f);
 }
 

@@ -1,0 +1,96 @@
+#!/usr/bin/python3
+"""Switch from the official APPLaunch desktop back to our launcher.
+
+The official launcher runs desktop apps as blocking children.  If we simply
+started a second zero-launcher, the official process would stay alive behind
+it and the two programs would fight over /dev/fb0 and /dev/input/event3.
+Instead, stop APPLaunch first.  The zero-launcher that launched APPLaunch from
+its "Official Desktop" menu is blocked in waitpid() and will resume by itself
+as soon as APPLaunch exits.  Only when no zero-launcher exists (for example
+when APPLaunch was started by hand) do we spawn a fresh one.
+"""
+import os
+import signal
+import subprocess
+import sys
+import time
+
+OFFICIAL = "/usr/share/APPLaunch/bin/M5CardputerZero-APPLaunch"
+LAUNCHER = "/usr/local/bin/zero-launcher"
+
+
+def procs(exe_path):
+    found = []
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return found
+    for name in entries:
+        if not name.isdigit():
+            continue
+        try:
+            if os.readlink("/proc/%s/exe" % name) == exe_path:
+                found.append(int(name))
+        except OSError:
+            pass
+    return found
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def stop_official():
+    targets = procs(OFFICIAL)
+    for pid in targets:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    deadline = time.time() + 1.2
+    while time.time() < deadline:
+        targets = [p for p in targets if alive(p) and p in procs(OFFICIAL)]
+        if not targets:
+            return
+        time.sleep(0.05)
+    still = procs(OFFICIAL)
+    for pid in still:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+    deadline = time.time() + 0.8
+    while time.time() < deadline and procs(OFFICIAL):
+        time.sleep(0.05)
+
+
+def main():
+    stop_official()
+    # Let the waiting launcher process resume and redraw its framebuffer.
+    time.sleep(0.15)
+    if not procs(LAUNCHER):
+        try:
+            env = os.environ.copy()
+            env.setdefault("HOME", "/home/hzy")
+            with open(os.devnull, "rb") as dn_in, open(os.devnull, "wb") as dn_out:
+                subprocess.Popen(
+                    [LAUNCHER],
+                    stdin=dn_in,
+                    stdout=dn_out,
+                    stderr=dn_out,
+                    env=env,
+                    cwd="/home/hzy",
+                    start_new_session=True,
+                    close_fds=True,
+                )
+        except OSError:
+            pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

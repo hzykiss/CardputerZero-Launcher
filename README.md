@@ -86,13 +86,17 @@ The device build uses `aarch64-linux-gnu-gcc -static` and requires the
   steer; Esc pauses to READY or returns; score +10 per food.
 - Tank: arrows move, Space fires; OK/Space restarts after game over; F1
   toggles help; Esc returns.
+- Settings → Launcher → Top-left Name: changes the ZERO label in the top bar
+  and lock screen (up to 12 bytes, saved as `brand=`).
 - Settings → Launcher → Official Desktop: switches back to the official
-  APPLaunch desktop. When this launcher was itself started from the official
-  desktop (via `zero-launcher.desktop`), it simply exits and the official
-  launcher resumes. The official desktop entry is installed as
-  `/usr/share/APPLaunch/applications/zero-launcher.desktop` and launches
-  `/usr/local/bin/zero-launcher --from-official`; our own app scanner skips
-  that desktop file so the launcher never lists itself.
+  APPLaunch desktop. It runs `/usr/local/bin/zero-launcher-switch`, which
+  stops the official APPLaunch process first and then lets this launcher
+  resume (or starts a new one if needed). Long-pressing Esc never exits the
+  launcher; the only way back to the official desktop is this settings entry.
+  The official desktop shows a custom `Zero Launcher` app:
+  `/usr/share/APPLaunch/applications/zero-launcher.desktop` with icon
+  `/usr/share/APPLaunch/share/images/zero-launcher.png`; our own app scanner
+  skips that desktop file so the launcher never lists itself.
 
 ## Device deployment
 
@@ -106,12 +110,16 @@ Typical deployment from the build host:
 ```sh
 scp launcher/build/zero-launcher user@device:/tmp/zero-launcher.new
 scp launcher/device/zero-priv user@device:/tmp/zero-priv.new
+scp launcher/device/zero-launcher-switch user@device:/tmp/zero-launcher-switch.new
 ssh user@device 'sudo install -m755 /tmp/zero-launcher.new /usr/local/bin/zero-launcher'
 ssh user@device 'sudo install -m755 /tmp/zero-priv.new /usr/local/bin/zero-priv'
+ssh user@device 'sudo install -m755 /tmp/zero-launcher-switch.new /usr/local/bin/zero-launcher-switch'
 ssh user@device 'sudo systemctl restart getty@tty1'
-# Official desktop entry that starts this launcher from APPLaunch:
+# Official desktop entry + icon that start this launcher from APPLaunch:
 scp launcher/official-desktop/zero-launcher.desktop user@device:/tmp/
+scp launcher/official-desktop/zero-launcher.png user@device:/tmp/zero-launcher.png
 ssh user@device 'sudo install -m644 /tmp/zero-launcher.desktop /usr/share/APPLaunch/applications/zero-launcher.desktop'
+ssh user@device 'sudo install -m644 /tmp/zero-launcher.png /usr/share/APPLaunch/share/images/zero-launcher.png'
 ```
 
 Device logs are written to `/tmp/zero-launcher.log`. The official `fb_load`
@@ -166,6 +174,7 @@ external_kb=0
 eth=0
 sound=1           # official key sound effects
 bt_named_only=1   # hide unnamed/MAC-like Bluetooth devices
+brand=ZERO        # top-left name (max 12 bytes)
 tab_bar=0         # 1 = Tab focuses top bar, 0 = Up focuses top bar
 bar_order=1,8,2,3,4,5,6,7        # top-bar icon IDs in visual order
 bar_on=1,1,1,1,1,1,1,1           # top-bar icon visibility

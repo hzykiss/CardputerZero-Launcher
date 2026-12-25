@@ -104,6 +104,7 @@ extern int cfg_sound;     /* key sound effects on/off, default 1 */
 extern int cfg_bt_named_only; /* hide unnamed BT devices (official default 1) */
 extern int cfg_tab_bar; /* home Tab enters top bar (0: Up enters top bar) */
 /* Saved SSH connection profile (official keys ssh_host/ssh_port/ssh_user). */
+extern char cfg_brand[24]; /* configurable top-left brand name */
 extern char cfg_ssh_host[128];
 extern char cfg_ssh_port[16];
 extern char cfg_ssh_user[128];
