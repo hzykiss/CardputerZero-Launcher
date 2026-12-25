@@ -258,6 +258,7 @@ static int g_bar_edit_sel = 0;
 
 /* SSH input page */
 static char g_ssh_edit[3][128];
+static int g_ssh_cursor[3];
 static int g_ssh_field = 0;
 static int g_ssh_help = 0;
 static char g_ssh_status[128];
@@ -2881,6 +2882,32 @@ static void open_ssh_terminal(long long now)
     push_page(&p);
 }
 
+static void ssh_cursor_clamp(int f)
+{
+    int n = (int)strlen(g_ssh_edit[f]);
+    if (g_ssh_cursor[f] < 0) g_ssh_cursor[f] = 0;
+    if (g_ssh_cursor[f] > n) g_ssh_cursor[f] = n;
+}
+
+static void ssh_cursor_left(int f)
+{
+    int *c = &g_ssh_cursor[f];
+    if (*c > 0) {
+        (*c)--;
+        while (*c > 0 && ((unsigned char)g_ssh_edit[f][*c] & 0xC0) == 0x80) (*c)--;
+    }
+}
+
+static void ssh_cursor_right(int f)
+{
+    int n = (int)strlen(g_ssh_edit[f]);
+    int *c = &g_ssh_cursor[f];
+    if (*c < n) {
+        (*c)++;
+        while (*c < n && ((unsigned char)g_ssh_edit[f][*c] & 0xC0) == 0x80) (*c)++;
+    }
+}
+
 static void open_ssh_page(long long now)
 {
     (void)now;
@@ -2888,6 +2915,7 @@ static void open_ssh_page(long long now)
     snprintf(g_ssh_edit[0], sizeof(g_ssh_edit[0]), "%s", cfg_ssh_host);
     snprintf(g_ssh_edit[1], sizeof(g_ssh_edit[1]), "%s", cfg_ssh_port);
     snprintf(g_ssh_edit[2], sizeof(g_ssh_edit[2]), "%s", cfg_ssh_user);
+    for (int i = 0; i < 3; i++) g_ssh_cursor[i] = (int)strlen(g_ssh_edit[i]);
     g_ssh_field = 0;
     g_ssh_help = 0;
     g_ssh_status[0] = 0;
@@ -3839,22 +3867,33 @@ static int extra_page_key(int code, int press, int shift, int ctrl, int caps, lo
     if (press != 1 && press != 2) return 1;
 
     if (p->kind == PAGE_SSH) {
-        /* Text-entry page: F/Z/X/C are literal letters here, so field
-           navigation only accepts the real arrow keys (103/108), not the
-           non-text Fn aliases 33/45/44/46. */
-        int ssh_up = (code == 103);
-        int ssh_down = (code == 108);
+        /* Real arrow keys work in every field.  On the built-in keypad the
+           Host/Port fields are IP/number fields, so also map the F/X/Z/C
+           navigation aliases there (33/45/44/46); User keeps them literal so
+           names containing f/x/z/c can be typed. */
+        int alias_field = (g_ssh_field == 0 || g_ssh_field == 1);
+        int ssh_up = (code == 103 || (alias_field && code == 33));
+        int ssh_down = (code == 108 || (alias_field && code == 45));
+        int ssh_left = (code == 105 || (alias_field && code == 44));
+        int ssh_right = (code == 106 || (alias_field && code == 46));
         if (helpkey && press == 1) { g_ssh_help = !g_ssh_help; audio_play(SND_SELECT); return 1; }
         if (g_ssh_help) {
             if (press == 1 && (esc || back || enter)) { g_ssh_help = 0; audio_play(SND_BACK); }
             return 1;
         }
         if (press == 1 && esc) { audio_play(SND_BACK); pop_page(); return 1; }
-        if (press == 1 && back) { audio_play(SND_BACK); pop_page(); return 1; }
         if (press == 1 && (ssh_up || ssh_down)) {
             if (ssh_up && g_ssh_field > 0) g_ssh_field--;
             else if (ssh_down && g_ssh_field < 2) g_ssh_field++;
             else { audio_play(SND_BLOCKED); return 1; }
+            ssh_cursor_clamp(g_ssh_field);
+            g_ssh_status[0] = 0; g_ssh_status_err = 0;
+            audio_play(SND_SWITCH);
+            return 1;
+        }
+        if ((press == 1 || press == 2) && (ssh_left || ssh_right)) {
+            if (ssh_left) ssh_cursor_left(g_ssh_field);
+            else ssh_cursor_right(g_ssh_field);
             g_ssh_status[0] = 0; g_ssh_status_err = 0;
             audio_play(SND_SWITCH);
             return 1;
@@ -3881,16 +3920,35 @@ static int extra_page_key(int code, int press, int shift, int ctrl, int caps, lo
                 while (l > 0 && buf[l - 1] != ' ') l--;
             }
             buf[l] = 0;
+            g_ssh_cursor[g_ssh_field] = (int)l;
             g_ssh_status[0] = 0; g_ssh_status_err = 0;
             audio_play(SND_KEY_ENTER);
             return 1;
         }
         if ((press == 1 || press == 2) && (code == 14 || code == 111)) {
             char *buf = g_ssh_edit[g_ssh_field];
-            size_t l = strlen(buf);
-            if (l > 0) {
-                do { l--; } while (l > 0 && ((unsigned char)buf[l] & 0xC0) == 0x80);
-                buf[l] = 0;
+            int n = (int)strlen(buf);
+            int *cur = &g_ssh_cursor[g_ssh_field];
+            ssh_cursor_clamp(g_ssh_field);
+            int changed = 0;
+            if (code == 14) { /* Backspace: delete before cursor */
+                if (*cur > 0) {
+                    int a = *cur;
+                    ssh_cursor_left(g_ssh_field);
+                    int b = *cur;
+                    memmove(buf + b, buf + a, (size_t)(n - a + 1));
+                    changed = 1;
+                }
+            } else { /* Delete: delete at cursor */
+                if (*cur < n) {
+                    int a = *cur;
+                    int b = a + 1;
+                    while (b < n && ((unsigned char)buf[b] & 0xC0) == 0x80) b++;
+                    memmove(buf + a, buf + b, (size_t)(n - b + 1));
+                    changed = 1;
+                }
+            }
+            if (changed) {
                 g_ssh_status[0] = 0; g_ssh_status_err = 0;
                 audio_play(SND_KEY_ENTER);
             } else audio_play(SND_BLOCKED);
@@ -3900,9 +3958,13 @@ static int extra_page_key(int code, int press, int shift, int ctrl, int caps, lo
             char c = char_for_key(code, shift, caps);
             if (c) {
                 char *buf = g_ssh_edit[g_ssh_field];
-                size_t l = strlen(buf);
-                if (l + 1 < sizeof(g_ssh_edit[0])) {
-                    buf[l] = c; buf[l + 1] = 0;
+                int n = (int)strlen(buf);
+                int *cur = &g_ssh_cursor[g_ssh_field];
+                ssh_cursor_clamp(g_ssh_field);
+                if (n + 1 < (int)sizeof(g_ssh_edit[0])) {
+                    memmove(buf + *cur + 1, buf + *cur, (size_t)(n - *cur + 1));
+                    buf[*cur] = c;
+                    (*cur)++;
                     g_ssh_status[0] = 0; g_ssh_status_err = 0;
                     audio_play(SND_KEY_ENTER);
                 } else audio_play(SND_BLOCKED);
@@ -6092,8 +6154,16 @@ static void render_ssh(long long now)
             gfx_rrect(10.5f, cy - 6.2f, 2.8f, 12.4f, 1.4f, C_ACCENT, 255);
         }
         draw_text_fit_cy(18, cy, labels[i], UI_FS, 44.0f, sel ? C_TEXT : C_DIM, 255, 0);
-        char val[160];
-        snprintf(val, sizeof(val), "%s%s", g_ssh_edit[i], sel ? "_" : "");
+        char val[200];
+        if (sel) {
+            int cur = g_ssh_cursor[i];
+            int n = (int)strlen(g_ssh_edit[i]);
+            if (cur < 0) cur = 0;
+            if (cur > n) cur = n;
+            snprintf(val, sizeof(val), "%.*s_%s", cur, g_ssh_edit[i], g_ssh_edit[i] + cur);
+        } else {
+            snprintf(val, sizeof(val), "%s", g_ssh_edit[i]);
+        }
         draw_text_fit_cy(64, cy, val, UI_FS, 234.0f, sel ? C_TEXT : C_DIM, 255, 0);
     }
     if (g_ssh_status[0])
