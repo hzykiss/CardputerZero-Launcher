@@ -52,7 +52,7 @@ The device build uses `aarch64-linux-gnu-gcc -static` and requires the
 
 ## Controls (summary)
 
-- Home: Left/Right browse carousel; `OK` (Enter) opens; tap `Space` to open
+- Home: Left/Right browse carousel (holding a direction advances about once every 0.5 s); `OK` (Enter) opens; tap `Space` to open
   the 3-item app edit menu (Open / Add or Remove from Carousel / Move Position).
   Hold `Space` for 1 second to enter wiggle Move Position mode directly:
   Left/Right reorder around the centred app, `OK` drops and saves, Esc cancels
@@ -79,8 +79,10 @@ The device build uses `aarch64-linux-gnu-gcc -static` and requires the
   carousel (the full drawer keeps it); icons wiggle; footer shows Move /
   Drop / Del / Cancel.
 - Settings: arrow keys navigate (lists wrap around); Left/Right adjusts
-  sliders/choices; `OK` confirms; Esc/Back returns. UI scale moves 1% per tap
-  (100–300%, any integer) and 5% per held-key repeat, with a percentage OSD.
+  sliders/toggles/choices, and Right directly opens or runs any item showing
+  a `>` arrow (submenu/choice/text/action); `OK` confirms; Esc/Back returns.
+  UI scale moves 1% per tap (100–300%, any integer) and 5% per held-key
+  repeat, with a percentage OSD.
 - Storage & USB, diagnostics, timezone: Settings → System has a Storage & USB
   page (df/USB list; `R` refresh, `L` clean logs, `C` clean cache, `U` safely
   unmount USB), an Export Diagnostics action (writes `~/zero-diag-*.txt` with

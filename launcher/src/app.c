@@ -247,6 +247,11 @@ static long long g_car_t0 = 0;
 static int g_car_anim = 0;
 static float g_car_vel = 0.0f;
 static long long g_car_last = 0;
+/* Long-press Left/Right in the carousel: one move every ~0.5 s. */
+static int g_car_hold_dir = 0;
+static int g_car_hold_code = 0;
+static long long g_car_hold_next = 0;
+#define CAR_HOLD_MS 500
 #define CAR_MS 220
 
 /* home drawer + top bar quick settings */
@@ -1735,6 +1740,9 @@ static void home_overlay_reset(void)
     g_bar_edit_sel = 0;
     g_held_key = 0;
     g_held_count = 0;
+    g_car_hold_dir = 0;
+    g_car_hold_code = 0;
+    g_car_hold_next = 0;
     g_help_open = 0;
     g_osd_kind = 0;
     g_osd_until = 0;
@@ -3780,6 +3788,11 @@ static void do_item_action(int id, const ItemDef *it, long long now)
     }
 }
 
+static int item_has_right_arrow(const ItemDef *it)
+{
+    return it->type == T_CHOICE || it->type == T_TEXT || it->type == T_ACTION;
+}
+
 static void item_enter(Page *p, long long now)
 {
     const ItemDef *it = &g_cat_items[p->cat].items[p->sel];
@@ -4373,11 +4386,21 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
             return 1;
         }
         if (code == g_held_key) { g_held_key = 0; g_held_count = 0; }
+        if (code == g_car_hold_code) {
+            g_car_hold_dir = 0;
+            g_car_hold_code = 0;
+            g_car_hold_next = 0;
+        }
         if (code == 1 && top()->kind == PAGE_TERM) { g_term_esc_t0 = 0; g_lp_ui_next = 0; }
         return 1;
     }
     if (press == 1 && g_lp_state == 1 && code != g_lp_code) {
         g_lp_state = 0; g_lp_code = 0; g_lp_app = -1; g_lp_surface = 0; g_lp_t0 = 0; g_lp_ui_next = 0;
+    }
+    if (press == 1 && g_car_hold_dir && code != g_car_hold_code) {
+        g_car_hold_dir = 0;
+        g_car_hold_code = 0;
+        g_car_hold_next = 0;
     }
     if (g_locked) {
         if (press != 1) return 1;
@@ -4860,8 +4883,18 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
             g_drawer_t0 = now;
             return 1;
         }
-        if (left) { car_move(-1, now); return 1; }
-        if (right) { car_move(1, now); return 1; }
+        if (left || right) {
+            int dir = right ? 1 : -1;
+            if (press == 1) {
+                car_move(dir, now);
+                g_car_hold_dir = dir;
+                g_car_hold_code = code;
+                g_car_hold_next = now + CAR_HOLD_MS;
+            }
+            /* press==2 is the fast generic key repeat; the carousel uses its
+             * own 0.5 s timer so held Left/Right advance at a steady pace. */
+            return 1;
+        }
         if (space && press == 1 && g_car_n > 0) {
             if (!g_lp_state) {
                 int selpos = clampi(g_home_sel, 0, g_car_n - 1);
@@ -4913,7 +4946,22 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
             return 1;
         }
         if (left) { if (p->sel < cnt) item_adjust(p, -1, press, now); return 1; }
-        if (right) { if (p->sel < cnt) item_adjust(p, +1, press, now); return 1; }
+        if (right) {
+            if (p->sel < cnt) {
+                const ItemDef *it = &g_cat_items[p->cat].items[p->sel];
+                if (item_has_right_arrow(it)) {
+                    /* Items showing a > arrow open/enter directly on Right. */
+                    if (press == 1) {
+                        g_held_key = 0;
+                        g_held_count = 0;
+                        item_enter(p, now);
+                    }
+                } else {
+                    item_adjust(p, +1, press, now);
+                }
+            }
+            return 1;
+        }
         if (enter) { if (p->sel < cnt) item_enter(p, now); return 1; }
         if (esc || back) {
             status_refresh_heavy(now, 0);
@@ -5308,6 +5356,22 @@ int app_tick(long long now)
         app_scan_ts = now;
         if (top()->kind == PAGE_HOME && !g_app_menu_open && !g_move_mode && apps_refresh_if_changed()) dirty = 1;
     }
+    /* carousel long-press: steady 0.5 s movement while Left/Right is held */
+    if (g_car_hold_dir) {
+        if (top()->kind == PAGE_HOME && !g_move_mode && !g_bar_edit_open &&
+            !g_quick_kind && !g_quick_closing && !g_app_menu_open &&
+            !g_drawer_open && !g_bar_focus && !g_locked && !g_help_open) {
+            if (now >= g_car_hold_next) {
+                car_move(g_car_hold_dir, now);
+                g_car_hold_next = now + CAR_HOLD_MS;
+                dirty = 1;
+            }
+        } else {
+            g_car_hold_dir = 0;
+            g_car_hold_code = 0;
+            g_car_hold_next = 0;
+        }
+    }
     /* key auto-repeat with acceleration */
     if (g_held_key && now >= g_held_next) {
         int c = g_held_key;
@@ -5362,6 +5426,11 @@ int app_poll_ms(long long now)
     float qtarget = (g_quick_kind && !g_quick_closing) ? 1.0f : 0.0f;
     if (fabsf(g_drawer_anim - dtarget) > 0.001f || fabsf(g_quick_anim - qtarget) > 0.001f ||
         (g_quick_closing && g_quick_kind)) return 16;
+    if (g_car_hold_dir) {
+        long long rem = g_car_hold_next - now;
+        if (rem < 1) rem = 1;
+        if (rem < next) next = rem;
+    }
     if (g_held_key) {
         long long rem = g_held_next - now;
         if (rem < 1) rem = 1;
@@ -5954,9 +6023,19 @@ static void render_items(long long now)
         gfx_rrect(312.2f, 30.0f, 2.2f, 109.0f, 1.1f, C_FAINT, 255);
         gfx_rrect(312.2f, ty, 2.2f, th, 1.1f, C_DIM, 220);
     }
-    Hint lh[] = { { IC_ARROW_LEFT, "", "" }, { IC_ARROW_RIGHT, "", L("调整", "Adjust") } };
+    Hint lh[2];
+    int nlh = 0;
+    const ItemDef *sel_it = (ci->n > 0 && p->sel < ci->n) ? &ci->items[p->sel] : NULL;
+    if (sel_it && sel_it->type == T_CHOICE)
+        lh[nlh++] = (Hint){ IC_ARROW_LEFT, "", L("调整", "Adjust") };
+    if (sel_it && item_has_right_arrow(sel_it))
+        lh[nlh++] = (Hint){ IC_ARROW_RIGHT, "", L("进入", "Open") };
+    else {
+        lh[nlh++] = (Hint){ IC_ARROW_LEFT, "", "" };
+        lh[nlh++] = (Hint){ IC_ARROW_RIGHT, "", L("调整", "Adjust") };
+    }
     Hint rh[] = { { 0, "OK", L("确定", "Select") }, { 0, "Esc", L("返回", "Back") } };
-    draw_bottom(lh, 2, rh, 2);
+    draw_bottom(lh, nlh, rh, 2);
 }
 
 
