@@ -8,7 +8,9 @@ A lightweight framebuffer launcher replacement for M5Stack Cardputer Zero.
 - Simplified Chinese / English UI
 - 13 settings categories: Screen, Sound, Wi-Fi, Ethernet, Bluetooth, Keyboard,
   ExtPort, Battery, Developer (ADB), User, Date & Time, System and Launcher
-- Built-in CLI (zsh when installed, otherwise bash) and Python apps backed by a real PTY terminal page
+- Built-in official apps: Settings, Store, CLI (zsh when installed, otherwise bash),
+  Python, SSH client, IP Panel, Calculator, Snake and Tank
+- CLI, Python and SSH run inside a real PTY terminal page
 - Elastic home carousel with a user-curated app list; the drawer always lists
   every installed app (including apps installed from the official Store)
 - Top-bar quick settings (brightness, volume, Bluetooth, Wi-Fi, battery,
@@ -72,16 +74,32 @@ The device build uses `aarch64-linux-gnu-gcc -static` and requires the
   Bluetooth power/paired/scan, battery info, power actions, clock/calendar.
 - Top-bar editor: Up/Down selects; `Space` toggles visibility; Left/Right
   moves movable icons; Esc closes. Settings and Clock are fixed/protected.
-- CLI / Python: type on the Cardputer keyboard; arrows/Home/End/Tab/Backspace
-  and Ctrl+letter are forwarded to the PTY; PageUp/PageDown scroll back;
-  hold Esc for 3 seconds to close the terminal. After the shell/Python exits,
-  press any key to return to the launcher.
+- CLI / Python / SSH: type on the Cardputer keyboard; arrows/Home/End/Tab/
+  Backspace and Ctrl+letter are forwarded to the PTY; PageUp/PageDown scroll
+  back; hold Esc for 3 seconds to close the terminal. After the shell/Python
+  exits, press any key to return to the launcher. In the SSH page Up/Down
+  (real arrow keys only, so F/X/Z/C stay literal letters) select Host / Port /
+  User, Tab saves the profile, OK connects and Esc goes back; F1 toggles help.
+- IP Panel: lists all IPv4 interfaces with address/prefix and UP/DOWN state,
+  refreshing once per second; Up/Down selects, F1 toggles help, Esc returns.
+- Snake: OK starts/restarts; arrows (or F/X/Z/C aliases outside text entry)
+  steer; Esc pauses to READY or returns; score +10 per food.
+- Tank: arrows move, Space fires; OK/Space restarts after game over; F1
+  toggles help; Esc returns.
+- Settings → Launcher → Official Desktop: switches back to the official
+  APPLaunch desktop. When this launcher was itself started from the official
+  desktop (via `zero-launcher.desktop`), it simply exits and the official
+  launcher resumes. The official desktop entry is installed as
+  `/usr/share/APPLaunch/applications/zero-launcher.desktop` and launches
+  `/usr/local/bin/zero-launcher --from-official`; our own app scanner skips
+  that desktop file so the launcher never lists itself.
 
 ## Device deployment
 
 On Cardputer Zero, `/usr/local/bin/zero-launcher` is started from the tty1
-autologin shell guard in `/home/hzy/.bash_profile`. The privileged helper
-`/usr/local/bin/zero-priv` is allowed through `/etc/sudoers.d/zero-launcher`.
+autologin shell guard in `/home/hzy/.zprofile` (or `.bash_profile` when the
+login shell is bash). The privileged helper `/usr/local/bin/zero-priv` is
+allowed through `/etc/sudoers.d/zero-launcher`.
 
 Typical deployment from the build host:
 
@@ -91,6 +109,9 @@ scp launcher/device/zero-priv user@device:/tmp/zero-priv.new
 ssh user@device 'sudo install -m755 /tmp/zero-launcher.new /usr/local/bin/zero-launcher'
 ssh user@device 'sudo install -m755 /tmp/zero-priv.new /usr/local/bin/zero-priv'
 ssh user@device 'sudo systemctl restart getty@tty1'
+# Official desktop entry that starts this launcher from APPLaunch:
+scp launcher/official-desktop/zero-launcher.desktop user@device:/tmp/
+ssh user@device 'sudo install -m644 /tmp/zero-launcher.desktop /usr/share/APPLaunch/applications/zero-launcher.desktop'
 ```
 
 Device logs are written to `/tmp/zero-launcher.log`. The official `fb_load`
@@ -148,6 +169,9 @@ bt_named_only=1   # hide unnamed/MAC-like Bluetooth devices
 tab_bar=0         # 1 = Tab focuses top bar, 0 = Up focuses top bar
 bar_order=1,8,2,3,4,5,6,7        # top-bar icon IDs in visual order
 bar_on=1,1,1,1,1,1,1,1           # top-bar icon visibility
+ssh_host=192.168.1.1             # saved SSH profile
+ssh_port=22
+ssh_user=pi
 ```
 
 Three font profiles are selectable: `Pixel UI` (`font=5`,
@@ -200,5 +224,8 @@ Store apps are detected automatically and added to the drawer and carousel.
 Official sound assets are loaded from `<sys_root>/share/audio`; the launcher
 uses the official APPLaunch mapping (`Ding2.wav`, `key_back.wav`, `lock.mp3`,
 `unlock.mp3`, `blocked.mp3`, `select.mp3`).
+
+Device Info shows memory as used/total MB (for example `186/353 MB`), not
+available/total.
 
 See `docs/USAGE-CN.md` for detailed Chinese usage notes.

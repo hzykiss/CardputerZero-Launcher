@@ -60,6 +60,7 @@ typedef struct {
 
 void term_init(Terminal *t);
 int  term_start(Terminal *t, int python_mode);
+int  term_start_argv(Terminal *t, char *const argv[]);
 void term_stop(Terminal *t);
 int  term_read(Terminal *t);
 int  term_poll_exit(Terminal *t);

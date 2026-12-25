@@ -643,7 +643,7 @@ static const char *find_exe(const char *name, char *out, size_t cap)
     return out;
 }
 
-int term_start(Terminal *t, int python_mode)
+static int term_start_exec(Terminal *t, char *const argv[])
 {
     if (t->fd >= 0 || t->pid > 0) term_stop(t);
     t->exited = 0;
@@ -652,12 +652,12 @@ int term_start(Terminal *t, int python_mode)
 
     int master = posix_openpt(O_RDWR | O_NOCTTY);
     if (master < 0) {
-        term_feed(t, "Error: posix_openpt failed\r\n", 27);
+        term_feed(t, "Error: posix_openpt failed\r\n", 29);
         t->exited = 1;
         return -1;
     }
     if (grantpt(master) != 0 || unlockpt(master) != 0) {
-        term_feed(t, "Error: grantpt/unlockpt failed\r\n", 31);
+        term_feed(t, "Error: grantpt/unlockpt failed\r\n", 33);
         close(master);
         t->exited = 1;
         return -1;
@@ -682,29 +682,6 @@ int term_start(Terminal *t, int python_mode)
     ws.ws_col = TERM_COLS;
     ioctl(slave, TIOCSWINSZ, &ws);
 
-    char pybuf[512];
-    char *argv[4];
-    if (python_mode) {
-        const char *py = find_exe("python3", pybuf, sizeof(pybuf));
-        if (!py || !*py) {
-            term_feed(t, "Error: python3 not found\r\n", 25);
-            close(slave); close(master);
-            t->exited = 1;
-            return -1;
-        }
-        argv[0] = pybuf;
-        argv[1] = "-u";
-        argv[2] = "-i";
-        argv[3] = NULL;
-    } else {
-        const char *sh = find_exe("zsh", pybuf, sizeof(pybuf));
-        if (!sh || !*sh)
-            snprintf(pybuf, sizeof(pybuf), "%s", "/bin/bash");
-        argv[0] = pybuf;
-        argv[1] = "-i";
-        argv[2] = NULL;
-        argv[3] = NULL;
-    }
     char **env = build_env();
     if (!env) {
         term_feed(t, "Error: out of memory\r\n", 22);
@@ -745,9 +722,46 @@ int term_start(Terminal *t, int python_mode)
     t->exited = 0;
     t->cx = 0; t->cy = 0;
     t->hist_n = 0; t->view_off = 0;
-    int y;
-    for (y = 0; y < TERM_ROWS; y++) clear_row(t, y);
+    for (int y = 0; y < TERM_ROWS; y++) clear_row(t, y);
     return 0;
+}
+
+int term_start_argv(Terminal *t, char *const argv[])
+{
+    if (!argv || !argv[0] || !argv[0][0]) {
+        term_feed(t, "Error: invalid command\r\n", 25);
+        t->exited = 1;
+        return -1;
+    }
+    return term_start_exec(t, argv);
+}
+
+int term_start(Terminal *t, int python_mode)
+{
+    if (t->fd >= 0 || t->pid > 0) term_stop(t);
+    char pybuf[512];
+    char *argv[4];
+    if (python_mode) {
+        const char *py = find_exe("python3", pybuf, sizeof(pybuf));
+        if (!py || !*py) {
+            term_feed(t, "Error: python3 not found\r\n", 26);
+            t->exited = 1;
+            return -1;
+        }
+        argv[0] = pybuf;
+        argv[1] = "-u";
+        argv[2] = "-i";
+        argv[3] = NULL;
+    } else {
+        const char *sh = find_exe("zsh", pybuf, sizeof(pybuf));
+        if (!sh || !*sh)
+            snprintf(pybuf, sizeof(pybuf), "%s", "/bin/bash");
+        argv[0] = pybuf;
+        argv[1] = "-i";
+        argv[2] = NULL;
+        argv[3] = NULL;
+    }
+    return term_start_exec(t, argv);
 }
 
 void term_stop(Terminal *t)

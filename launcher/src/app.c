@@ -27,7 +27,7 @@ typedef struct {
     char file[64];
     int order;
     int is_settings;
-    int term_mode; /* 0 external command, 1 CLI bash, 2 Python */
+    int term_mode; /* 0 external, 1 CLI, 2 Python, 3 SSH, 4 IP Panel, 5 Snake, 6 Tank */
     GfxImage *big;
     GfxImage *small;
 } AppEntry;
@@ -62,6 +62,7 @@ static const CatDef g_cats[] = {
 };
 #define CAT_COUNT ((int)(sizeof(g_cats) / sizeof(g_cats[0])))
 enum { CAT_SCREEN = 0, CAT_SOUND, CAT_WIFI, CAT_ETH, CAT_BT, CAT_KB, CAT_EXT, CAT_BAT, CAT_DEV, CAT_USER, CAT_TIME, CAT_SYS, CAT_LAUNCHER };
+enum { AK_EXT = 0, AK_CLI = 1, AK_PY = 2, AK_SSH = 3, AK_IP = 4, AK_SNAKE = 5, AK_TANK = 6 };
 
 enum {
     IT_BRIGHT = 1, IT_DARKTIME, IT_FONT, IT_THEME, IT_ICONSTYLE, IT_UISCALE, IT_VOLUME, IT_KEYSOUND,
@@ -72,7 +73,7 @@ enum {
     IT_TIME_INFO, IT_NTP, IT_TIME_MANUAL,
     IT_ADB, IT_ADB_GUIDE, IT_USER_INFO,
     IT_DEVICE, IT_LANG, IT_STORAGE, IT_ABOUT, IT_REBOOT, IT_SHUTDOWN,
-    IT_TAB_TOPBAR
+    IT_TAB_TOPBAR, IT_SWITCH_OFFICIAL
 };
 
 enum { T_SLIDER, T_TOGGLE, T_CHOICE, T_TEXT, T_ACTION };
@@ -145,6 +146,7 @@ static const ItemDef items_sys[] = {
 };
 static const ItemDef items_launcher[] = {
     { IT_TAB_TOPBAR, T_TOGGLE, "Tab 进入顶栏", "Tab Opens Top Bar" },
+    { IT_SWITCH_OFFICIAL, T_ACTION, "切换到官方桌面", "Official Desktop" },
 };
 
 typedef struct { const ItemDef *items; int n; } CatItems;
@@ -166,7 +168,8 @@ static const CatItems g_cat_items[CAT_COUNT] = {
 
 enum {
     PAGE_HOME = 0, PAGE_CATS, PAGE_ITEMS, PAGE_CHOICE, PAGE_TEXT,
-    PAGE_INFO, PAGE_WIFI, PAGE_BT, PAGE_TIMESET, PAGE_CONFIRM, PAGE_TERM
+    PAGE_INFO, PAGE_WIFI, PAGE_BT, PAGE_TIMESET, PAGE_CONFIRM, PAGE_TERM,
+    PAGE_SSH, PAGE_IPINFO, PAGE_SNAKE, PAGE_TANK
 };
 enum { INFO_BATTERY = 1, INFO_ETH, INFO_TIME, INFO_STORAGE, INFO_ABOUT, INFO_DEVICE, INFO_USER, INFO_ADB };
 enum { TXT_BT_ALIAS = 1, TXT_WIFI_PASS, TXT_HIDDEN_SSID, TXT_HIDDEN_PASS };
@@ -248,6 +251,44 @@ static int g_quick_kind = 0;
 static int g_quick_row = 0;
 static int g_bar_edit_open = 0;
 static int g_bar_edit_sel = 0;
+
+/* SSH input page */
+static char g_ssh_edit[3][128];
+static int g_ssh_field = 0;
+static int g_ssh_help = 0;
+static char g_ssh_status[128];
+static int g_ssh_status_err = 0;
+
+/* IP panel */
+static NetIface g_ip_if[16];
+static int g_ip_n = 0;
+static long long g_ip_next = 0;
+static int g_ip_help = 0;
+
+/* Snake game */
+enum { SNAKE_READY = 0, SNAKE_PLAY, SNAKE_OVER };
+typedef struct {
+    int sx[40 * 18], sy[40 * 18];
+    int len, dir, queued;
+    int foodx, foody, score, state;
+    unsigned rng;
+    long long next;
+} SnakeGame;
+static SnakeGame g_snake;
+
+/* Tank game */
+enum { TDIR_UP = 0, TDIR_RIGHT = 1, TDIR_DOWN = 2, TDIR_LEFT = 3 };
+typedef struct { int x, y, dir, cooldown, alive; } TankEnemy;
+typedef struct { int x, y, dir, player, alive; } TankBullet;
+typedef struct {
+    int px, py, pdir, pcd, palive;
+    TankEnemy en[5];
+    TankBullet bl[24];
+    int score, tick, over, won, help;
+    unsigned rng;
+    long long next;
+} TankGame;
+static TankGame g_tank;
 
 /* text input */
 static int g_text_kind = 0;
@@ -541,6 +582,10 @@ static int ends_with(const char *s, const char *suf)
 
 static const struct { const char *key; const char *zh; } g_name_map[] = {
     { "settings",          "设置" },
+    { "ssh",               "SSH" },
+    { "ip_panel",          "IP 面板" },
+    { "snake",             "贪吃蛇" },
+    { "tank",              "坦克大战" },
     { "store",             "应用商店" },
     { "calculator",        "计算器" },
     { "zclaw",             "ZClaw" },
@@ -662,6 +707,7 @@ static int collect_dir(const char *dir, AppEntry *out, int max, int *n)
     while ((de = readdir(d)) != NULL) {
         if (de->d_name[0] == '.') continue;
         if (!ends_with(de->d_name, ".desktop")) continue;
+        if (strcmp(de->d_name, "zero-launcher.desktop") == 0) continue;
         int dup = 0;
         for (int i = 0; i < *n; i++) if (strcmp(out[i].file, de->d_name) == 0) { dup = 1; break; }
         if (dup || *n >= max) continue;
@@ -704,20 +750,28 @@ static void apps_load(void)
     snprintf(icon, sizeof(icon), "%s/share/images/store_100.png", sys_root());
     add_app("Store", "store", exec, icon, 0, 0);
     snprintf(icon, sizeof(icon), "%s/share/images/cli_100.png", sys_root());
-    add_app("CLI", "cli", "", icon, 0, 1);
+    add_app("CLI", "cli", "", icon, 0, AK_CLI);
     snprintf(icon, sizeof(icon), "%s/share/images/python_100.png", sys_root());
-    add_app("Python", "python", "", icon, 0, 2);
+    add_app("Python", "python", "", icon, 0, AK_PY);
+    snprintf(icon, sizeof(icon), "%s/share/images/ssh_100.png", sys_root());
+    add_app("SSH", "ssh", "", icon, 0, AK_SSH);
+    snprintf(icon, sizeof(icon), "%s/share/images/ip_panel_100.png", sys_root());
+    add_app("IP Panel", "ip_panel", "", icon, 0, AK_IP);
     snprintf(exec, sizeof(exec), "%s/bin/M5CardputerZero-Calculator", sys_root());
     snprintf(icon, sizeof(icon), "%s/share/images/math_100.png", sys_root());
     add_app("Calculator", "calculator", exec, icon, 0, 0);
+    snprintf(icon, sizeof(icon), "%s/share/images/game_100.png", sys_root());
+    add_app("Snake", "snake", "", icon, 0, AK_SNAKE);
+    snprintf(icon, sizeof(icon), "%s/share/images/tank_100.png", sys_root());
+    add_app("Tank", "tank", "", icon, 0, AK_TANK);
 
     AppEntry ext[MAX_APPS];
     int en = 0;
     char dir[512];
     snprintf(dir, sizeof(dir), "%s/.local/share/applications", sys_home());
-    collect_dir(dir, ext, MAX_APPS - 5, &en);
+    collect_dir(dir, ext, MAX_APPS - 9, &en);
     snprintf(dir, sizeof(dir), "%s/applications", sys_root());
-    collect_dir(dir, ext, MAX_APPS - 5, &en);
+    collect_dir(dir, ext, MAX_APPS - 9, &en);
     for (int i = 0; i < en; i++) {
         ext[i].order = 100 + i;
         for (size_t k = 0; k < sizeof(g_order_names) / sizeof(g_order_names[0]); k++) {
@@ -2572,6 +2626,359 @@ static void open_term(int mode, long long now)
     push_page(&p);
 }
 
+
+/* ======================== extra built-in apps ======================== */
+static void ssh_set_status(int err, const char *zh, const char *en)
+{
+    g_ssh_status_err = err;
+    snprintf(g_ssh_status, sizeof(g_ssh_status), "%s", cfg_lang ? en : zh);
+}
+
+static int ssh_validate(void)
+{
+    const char *host = g_ssh_edit[0], *port = g_ssh_edit[1], *user = g_ssh_edit[2];
+    if (!host[0]) { ssh_set_status(1, "主机不能为空", "Host is required"); return 0; }
+    if (host[0] == '-' || strpbrk(host, " \t")) { ssh_set_status(1, "主机无效", "Invalid host"); return 0; }
+    if (user[0] == '-' || strpbrk(user, " \t")) { ssh_set_status(1, "用户名无效", "Invalid user"); return 0; }
+    if (port[0]) {
+        long v = 0;
+        for (const char *q = port; *q; q++) {
+            if (!isdigit((unsigned char)*q)) { ssh_set_status(1, "端口需为 1-65535", "Port must be 1-65535"); return 0; }
+            v = v * 10 + (*q - '0');
+            if (v > 65535) { ssh_set_status(1, "端口需为 1-65535", "Port must be 1-65535"); return 0; }
+        }
+        if (v < 1) { ssh_set_status(1, "端口需为 1-65535", "Port must be 1-65535"); return 0; }
+    }
+    return 1;
+}
+
+static void ssh_persist_profile(void)
+{
+    snprintf(cfg_ssh_host, sizeof(cfg_ssh_host), "%.127s", g_ssh_edit[0]);
+    snprintf(cfg_ssh_port, sizeof(cfg_ssh_port), "%.15s", g_ssh_edit[1]);
+    snprintf(cfg_ssh_user, sizeof(cfg_ssh_user), "%.127s", g_ssh_edit[2]);
+    cfg_save();
+}
+
+static void open_ssh_terminal(long long now)
+{
+    g_term_mode = AK_SSH;
+    g_term_esc_t0 = 0;
+    g_term_blink_t = now;
+    g_term_cursor_on = 1;
+    if (g_sim) {
+        term_init(&g_term);
+        const char *demo = "ssh " "user@192.168.1.1\r\n"
+                           "Welcome to the simulated SSH session.\r\n"
+                           "user@host:~$ ";
+        term_feed(&g_term, demo, strlen(demo));
+        g_term_exited = 0;
+    } else {
+        term_init(&g_term);
+        char opt1[64] = "StrictHostKeyChecking=no";
+        char opt2[64] = "ConnectTimeout=20";
+        char opt_o[4] = "-o";
+        char portopt[4] = "-p";
+        char target[300];
+        if (g_ssh_edit[2][0])
+            snprintf(target, sizeof(target), "%s@%s", g_ssh_edit[2], g_ssh_edit[0]);
+        else
+            snprintf(target, sizeof(target), "%s", g_ssh_edit[0]);
+        char *argv[12];
+        int ac = 0;
+        argv[ac++] = "/usr/bin/ssh";
+        argv[ac++] = opt_o;
+        argv[ac++] = opt1;
+        argv[ac++] = opt_o;
+        argv[ac++] = opt2;
+        if (g_ssh_edit[1][0] && strcmp(g_ssh_edit[1], "22") != 0) {
+            argv[ac++] = portopt;
+            argv[ac++] = g_ssh_edit[1];
+        }
+        argv[ac++] = target;
+        argv[ac] = NULL;
+        int rc = term_start_argv(&g_term, argv);
+        g_term_exited = rc != 0;
+    }
+    Page p;
+    memset(&p, 0, sizeof(p));
+    p.kind = PAGE_TERM;
+    p.top = AK_SSH;
+    push_page(&p);
+}
+
+static void open_ssh_page(long long now)
+{
+    (void)now;
+    home_overlay_reset();
+    snprintf(g_ssh_edit[0], sizeof(g_ssh_edit[0]), "%s", cfg_ssh_host);
+    snprintf(g_ssh_edit[1], sizeof(g_ssh_edit[1]), "%s", cfg_ssh_port);
+    snprintf(g_ssh_edit[2], sizeof(g_ssh_edit[2]), "%s", cfg_ssh_user);
+    g_ssh_field = 0;
+    g_ssh_help = 0;
+    g_ssh_status[0] = 0;
+    g_ssh_status_err = 0;
+    Page p;
+    memset(&p, 0, sizeof(p));
+    p.kind = PAGE_SSH;
+    p.sel = 0; p.top = 0;
+    push_page(&p);
+}
+
+static void ip_refresh(Page *p)
+{
+    char keep[32] = "";
+    if (g_ip_n > 0 && p && p->sel >= 0 && p->sel < g_ip_n)
+        snprintf(keep, sizeof(keep), "%s", g_ip_if[p->sel].name);
+    g_ip_n = sys_net_ifaces(g_ip_if, 16);
+    if (g_ip_n <= 0) { g_ip_n = 0; if (p) { p->sel = 0; p->top = 0; } return; }
+    int found = 0;
+    if (keep[0]) {
+        for (int i = 0; i < g_ip_n; i++) if (strcmp(g_ip_if[i].name, keep) == 0) { p->sel = i; found = 1; break; }
+    }
+    if (!found && p && p->sel >= g_ip_n) p->sel = g_ip_n - 1;
+    if (p) {
+        if (p->sel < 0) p->sel = 0;
+        const int rows = 4;
+        if (p->sel < p->top) p->top = p->sel;
+        if (p->sel >= p->top + rows) p->top = p->sel - rows + 1;
+        if (p->top > g_ip_n - rows) p->top = g_ip_n > rows ? g_ip_n - rows : 0;
+        if (p->top < 0) p->top = 0;
+    }
+}
+
+static void open_ipinfo(long long now)
+{
+    home_overlay_reset();
+    g_ip_n = 0;
+    g_ip_help = 0;
+    Page p;
+    memset(&p, 0, sizeof(p));
+    p.kind = PAGE_IPINFO;
+    p.sel = 0; p.top = 0;
+    ip_refresh(&p);
+    g_ip_next = now + 1000;
+    push_page(&p);
+}
+
+static unsigned game_rand(unsigned *st)
+{
+    unsigned x = *st;
+    x = (x * 1103515245u + 12345u) & 0x7fffffffu;
+    *st = x;
+    return x;
+}
+
+static void snake_place_food(void)
+{
+    for (int tries = 0; tries < 2000; tries++) {
+        int x = (int)(game_rand(&g_snake.rng) % 40);
+        int y = (int)(game_rand(&g_snake.rng) % 18);
+        int hit = 0;
+        for (int i = 0; i < g_snake.len; i++) if (g_snake.sx[i] == x && g_snake.sy[i] == y) { hit = 1; break; }
+        if (!hit) { g_snake.foodx = x; g_snake.foody = y; return; }
+    }
+    for (int y = 0; y < 18; y++) for (int x = 0; x < 40; x++) {
+        int hit = 0;
+        for (int i = 0; i < g_snake.len; i++) if (g_snake.sx[i] == x && g_snake.sy[i] == y) { hit = 1; break; }
+        if (!hit) { g_snake.foodx = x; g_snake.foody = y; return; }
+    }
+    g_snake.foodx = 0; g_snake.foody = 0;
+}
+
+static void snake_reset_state(int state)
+{
+    g_snake.len = 3;
+    g_snake.sx[0] = 20; g_snake.sy[0] = 9;
+    g_snake.sx[1] = 19; g_snake.sy[1] = 9;
+    g_snake.sx[2] = 18; g_snake.sy[2] = 9;
+    g_snake.dir = TDIR_RIGHT;
+    g_snake.queued = TDIR_RIGHT;
+    g_snake.score = 0;
+    g_snake.state = state;
+    snake_place_food();
+}
+
+static void open_snake(long long now)
+{
+    home_overlay_reset();
+    memset(&g_snake, 0, sizeof(g_snake));
+    g_snake.rng = 0x534E414Bu;
+    snake_reset_state(SNAKE_READY);
+    g_snake.next = now + 200;
+    Page p;
+    memset(&p, 0, sizeof(p));
+    p.kind = PAGE_SNAKE;
+    push_page(&p);
+}
+
+static void snake_tick(long long now)
+{
+    g_snake.next = now + 200;
+    if (g_snake.state != SNAKE_PLAY) return;
+    int dir = g_snake.queued;
+    if ((dir + 2) % 4 == g_snake.dir) dir = g_snake.dir;
+    g_snake.dir = dir;
+    static const int dx[4] = { 0, 1, 0, -1 };
+    static const int dy[4] = { -1, 0, 1, 0 };
+    int nx = g_snake.sx[0] + dx[dir];
+    int ny = g_snake.sy[0] + dy[dir];
+    if (nx < 0 || nx >= 40 || ny < 0 || ny >= 18) { g_snake.state = SNAKE_OVER; return; }
+    int grow = (nx == g_snake.foodx && ny == g_snake.foody);
+    int check = grow ? g_snake.len : g_snake.len - 1;
+    for (int i = 0; i < check; i++) if (g_snake.sx[i] == nx && g_snake.sy[i] == ny) { g_snake.state = SNAKE_OVER; return; }
+    if (grow && g_snake.len < 40 * 18) {
+        for (int i = g_snake.len; i > 0; i--) {
+            g_snake.sx[i] = g_snake.sx[i - 1];
+            g_snake.sy[i] = g_snake.sy[i - 1];
+        }
+        g_snake.len++;
+        g_snake.score += 10;
+    } else if (g_snake.len > 0) {
+        for (int i = g_snake.len - 1; i > 0; i--) {
+            g_snake.sx[i] = g_snake.sx[i - 1];
+            g_snake.sy[i] = g_snake.sy[i - 1];
+        }
+    }
+    g_snake.sx[0] = nx; g_snake.sy[0] = ny;
+    if (grow) {
+        snake_place_food();
+        if (g_snake.len >= 40 * 18) g_snake.state = SNAKE_OVER;
+    }
+}
+
+static int tank_inside(int x, int y) { return x >= 0 && x < 18 && y >= 0 && y < 8; }
+
+static int tank_enemy_at(int x, int y)
+{
+    for (int i = 0; i < 5; i++)
+        if (g_tank.en[i].alive && g_tank.en[i].x == x && g_tank.en[i].y == y) return 1;
+    return 0;
+}
+
+static int tank_spawn_bullet(int player, int x, int y, int dir)
+{
+    static const int dx[4] = { 0, 1, 0, -1 };
+    static const int dy[4] = { -1, 0, 1, 0 };
+    int nx = x + dx[dir], ny = y + dy[dir];
+    if (!tank_inside(nx, ny)) return 0;
+    for (int i = 0; i < 24; i++) {
+        if (!g_tank.bl[i].alive) {
+            g_tank.bl[i].x = nx; g_tank.bl[i].y = ny;
+            g_tank.bl[i].dir = dir; g_tank.bl[i].player = player;
+            g_tank.bl[i].alive = 1;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void tank_reset_state(long long now)
+{
+    unsigned rng = g_tank.rng;
+    int help = g_tank.help;
+    memset(&g_tank, 0, sizeof(g_tank));
+    g_tank.rng = rng;
+    g_tank.help = help;
+    g_tank.px = 9; g_tank.py = 7; g_tank.pdir = TDIR_UP; g_tank.palive = 1;
+    for (int i = 0; i < 5; i++) {
+        g_tank.en[i].x = 2 + 3 * i; g_tank.en[i].y = 0;
+        g_tank.en[i].dir = TDIR_DOWN; g_tank.en[i].cooldown = i * 4;
+        g_tank.en[i].alive = 1;
+    }
+    g_tank.next = now + 80;
+}
+
+static void open_tank(long long now)
+{
+    home_overlay_reset();
+    memset(&g_tank, 0, sizeof(g_tank));
+    g_tank.rng = 0xC0FFEEu;
+    g_tank.help = 0;
+    tank_reset_state(now);
+    Page p;
+    memset(&p, 0, sizeof(p));
+    p.kind = PAGE_TANK;
+    push_page(&p);
+}
+
+static void tank_move_player(int dir)
+{
+    static const int dx[4] = { 0, 1, 0, -1 };
+    static const int dy[4] = { -1, 0, 1, 0 };
+    if (g_tank.over || !g_tank.palive) return;
+    g_tank.pdir = dir;
+    int nx = g_tank.px + dx[dir], ny = g_tank.py + dy[dir];
+    if (!tank_inside(nx, ny) || tank_enemy_at(nx, ny)) return;
+    g_tank.px = nx; g_tank.py = ny;
+}
+
+static void tank_player_fire(void)
+{
+    if (g_tank.over || !g_tank.palive || g_tank.pcd > 0) return;
+    if (tank_spawn_bullet(1, g_tank.px, g_tank.py, g_tank.pdir)) g_tank.pcd = 4;
+}
+
+static int tank_enemies_left(void)
+{
+    int n = 0;
+    for (int i = 0; i < 5; i++) if (g_tank.en[i].alive) n++;
+    return n;
+}
+
+static void tank_tick(long long now)
+{
+    g_tank.next = now + 80;
+    if (g_tank.over || g_tank.help) return;
+    static const int dx[4] = { 0, 1, 0, -1 };
+    static const int dy[4] = { -1, 0, 1, 0 };
+    g_tank.tick++;
+    if (g_tank.pcd > 0) g_tank.pcd--;
+    for (int i = 0; i < 5; i++) if (g_tank.en[i].alive && g_tank.en[i].cooldown > 0) g_tank.en[i].cooldown--;
+    for (int i = 0; i < 5; i++) {
+        TankEnemy *e = &g_tank.en[i];
+        if (!e->alive) continue;
+        if ((g_tank.tick + i) % 6 == 0) {
+            unsigned r = game_rand(&g_tank.rng) % 5;
+            if (r == 0) e->dir = TDIR_LEFT;
+            else if (r == 1) e->dir = TDIR_RIGHT;
+            else if (r == 2) e->dir = TDIR_DOWN;
+            else if (r == 3) e->dir = TDIR_UP;
+        }
+        int nx = e->x + dx[e->dir], ny = e->y + dy[e->dir];
+        if (tank_inside(nx, ny) && !tank_enemy_at(nx, ny) && !(nx == g_tank.px && ny == g_tank.py)) {
+            e->x = nx; e->y = ny;
+        }
+        if ((game_rand(&g_tank.rng) % 10) < 2 && e->cooldown == 0) {
+            if (tank_spawn_bullet(0, e->x, e->y, e->dir))
+                e->cooldown = 8 + (int)(game_rand(&g_tank.rng) % 8);
+        }
+    }
+    for (int i = 0; i < 24; i++) {
+        TankBullet *b = &g_tank.bl[i];
+        if (!b->alive) continue;
+        b->x += dx[b->dir]; b->y += dy[b->dir];
+        if (!tank_inside(b->x, b->y)) { b->alive = 0; continue; }
+        if (b->player) {
+            for (int k = 0; k < 5; k++) {
+                if (g_tank.en[k].alive && g_tank.en[k].x == b->x && g_tank.en[k].y == b->y) {
+                    g_tank.en[k].alive = 0;
+                    b->alive = 0;
+                    g_tank.score += 100;
+                    break;
+                }
+            }
+        } else if (g_tank.palive && g_tank.px == b->x && g_tank.py == b->y) {
+            g_tank.palive = 0;
+            b->alive = 0;
+            g_tank.over = 1; g_tank.won = 0;
+        }
+    }
+    if (!g_tank.over && g_tank.palive && tank_enemies_left() == 0) {
+        g_tank.over = 1; g_tank.won = 1;
+    }
+}
+
 static void wifi_reload(void)
 {
     g_wifi_n = sys_wifi_scan(g_wifi, 32);
@@ -2801,6 +3208,20 @@ static void do_item_action(int id, const ItemDef *it, long long now)
     case IT_ABOUT: open_info(INFO_ABOUT, now); break;
     case IT_REBOOT: open_confirm(CA_REBOOT); break;
     case IT_SHUTDOWN: open_confirm(CA_SHUTDOWN); break;
+    case IT_SWITCH_OFFICIAL: {
+        if (getenv("ZERO_FROM_OFFICIAL")) {
+            exit(0);
+        }
+        home_overlay_reset();
+        g_busy = L("正在切换…", "Switching…");
+        if (sys_present_cb) sys_present_cb();
+        int rc = sys_launch("/usr/share/APPLaunch/bin/M5CardputerZero-APPLaunch");
+        g_busy = NULL;
+        if (sys_drain_input_cb) sys_drain_input_cb();
+        if (rc != 0) toast_set(now, "%s", L("无法启动官方桌面", "Cannot start official desktop"));
+        status_refresh_heavy(now, 1);
+        break;
+    }
     }
 }
 
@@ -3020,8 +3441,16 @@ static void home_activate(int idx, long long now)
     g_car_start = (float)at;
     g_car_anim = 0;
     AppEntry *a = &g_apps[idx];
-    if (a->term_mode) {
+    if (a->term_mode == AK_CLI || a->term_mode == AK_PY) {
         open_term(a->term_mode, now);
+    } else if (a->term_mode == AK_SSH) {
+        open_ssh_page(now);
+    } else if (a->term_mode == AK_IP) {
+        open_ipinfo(now);
+    } else if (a->term_mode == AK_SNAKE) {
+        open_snake(now);
+    } else if (a->term_mode == AK_TANK) {
+        open_tank(now);
     } else if (a->is_settings) {
         open_cats(now);
     } else {
@@ -3101,10 +3530,178 @@ static void open_manage_menu(int app, int surface, long long now)
     audio_play(SND_SELECT);
 }
 
+static int ip_mask_prefix(const char *mask)
+{
+    unsigned a = 0, b = 0, c = 0, d = 0;
+    if (!mask || sscanf(mask, "%u.%u.%u.%u", &a, &b, &c, &d) != 4) return -1;
+    unsigned v = (a << 24) | (b << 16) | (c << 8) | d;
+    int bits = 0;
+    while (v & 0x80000000u) { bits++; v <<= 1; }
+    return bits;
+}
+
+static int extra_page_key(int code, int press, int shift, int ctrl, int caps, long long now)
+{
+    Page *p = top();
+    int helpkey = (code == 59 || code == 138); /* F1 / KEY_HELP */
+    int up = (code == 103 || code == 33);
+    int down = (code == 108 || code == 45);
+    int left = (code == 105 || code == 44);
+    int right = (code == 106 || code == 46);
+    int enter = (code == 28 || code == 96);
+    int esc = (code == 1);
+    int back = (code == 14);
+    int space = (code == 57);
+    if (press != 1 && press != 2) return 1;
+
+    if (p->kind == PAGE_SSH) {
+        /* Text-entry page: F/Z/X/C are literal letters here, so field
+           navigation only accepts the real arrow keys (103/108), not the
+           non-text Fn aliases 33/45/44/46. */
+        int ssh_up = (code == 103);
+        int ssh_down = (code == 108);
+        if (helpkey && press == 1) { g_ssh_help = !g_ssh_help; audio_play(SND_SELECT); return 1; }
+        if (g_ssh_help) {
+            if (press == 1 && (esc || back || enter)) { g_ssh_help = 0; audio_play(SND_BACK); }
+            return 1;
+        }
+        if (press == 1 && esc) { audio_play(SND_BACK); pop_page(); return 1; }
+        if (press == 1 && back) { audio_play(SND_BACK); pop_page(); return 1; }
+        if (press == 1 && (ssh_up || ssh_down)) {
+            if (ssh_up && g_ssh_field > 0) g_ssh_field--;
+            else if (ssh_down && g_ssh_field < 2) g_ssh_field++;
+            else { audio_play(SND_BLOCKED); return 1; }
+            g_ssh_status[0] = 0; g_ssh_status_err = 0;
+            audio_play(SND_SWITCH);
+            return 1;
+        }
+        if (press == 1 && code == 15) { /* Tab saves profile */
+            if (ssh_validate()) { ssh_persist_profile(); ssh_set_status(0, "配置已保存", "Profile saved"); audio_play(SND_ENTER); }
+            else audio_play(SND_BLOCKED);
+            return 1;
+        }
+        if (press == 1 && enter) {
+            if (!ssh_validate()) { audio_play(SND_BLOCKED); return 1; }
+            ssh_persist_profile();
+            g_ssh_status[0] = 0; g_ssh_status_err = 0;
+            audio_play(SND_ENTER);
+            open_ssh_terminal(now);
+            return 1;
+        }
+        if ((press == 1 || press == 2) && (code == 14 || code == 111)) {
+            char *buf = g_ssh_edit[g_ssh_field];
+            size_t l = strlen(buf);
+            if (l > 0) {
+                do { l--; } while (l > 0 && ((unsigned char)buf[l] & 0xC0) == 0x80);
+                buf[l] = 0;
+                g_ssh_status[0] = 0; g_ssh_status_err = 0;
+                audio_play(SND_KEY_ENTER);
+            } else audio_play(SND_BLOCKED);
+            return 1;
+        }
+        if (press == 1 && !ctrl && code != 15 && code != 29 && code != 97) {
+            char c = char_for_key(code, shift, caps);
+            if (c) {
+                char *buf = g_ssh_edit[g_ssh_field];
+                size_t l = strlen(buf);
+                if (l + 1 < sizeof(g_ssh_edit[0])) {
+                    buf[l] = c; buf[l + 1] = 0;
+                    g_ssh_status[0] = 0; g_ssh_status_err = 0;
+                    audio_play(SND_KEY_ENTER);
+                } else audio_play(SND_BLOCKED);
+            }
+        }
+        return 1;
+    }
+
+    if (p->kind == PAGE_IPINFO) {
+        if (helpkey && press == 1) { g_ip_help = !g_ip_help; audio_play(SND_SELECT); return 1; }
+        if (g_ip_help) {
+            if (press == 1 && (esc || back || enter)) { g_ip_help = 0; audio_play(SND_BACK); }
+            return 1;
+        }
+        if (press == 1 && (esc || back)) { audio_play(SND_BACK); pop_page(); return 1; }
+        if (press == 1 && (up || down)) {
+            if (g_ip_n > 0) {
+                if (down) p->sel = (p->sel + 1) % g_ip_n;
+                else p->sel = (p->sel - 1 + g_ip_n) % g_ip_n;
+                const int rows = 4;
+                if (p->sel < p->top) p->top = p->sel;
+                if (p->sel >= p->top + rows) p->top = p->sel - rows + 1;
+                if (p->top < 0) p->top = 0;
+            }
+            audio_play(SND_SWITCH);
+            return 1;
+        }
+        return 1;
+    }
+
+    if (p->kind == PAGE_SNAKE) {
+        if (press == 1 && (esc || back)) {
+            if (g_snake.state == SNAKE_PLAY) {
+                snake_reset_state(SNAKE_READY);
+                audio_play(SND_BACK);
+            } else {
+                audio_play(SND_BACK);
+                pop_page();
+            }
+            return 1;
+        }
+        if (press == 1 && enter) {
+            if (g_snake.state != SNAKE_PLAY) {
+                snake_reset_state(SNAKE_PLAY);
+                g_snake.next = now + 200;
+                audio_play(SND_ENTER);
+            }
+            return 1;
+        }
+        if (press == 1 && g_snake.state == SNAKE_PLAY) {
+            int nd = -1;
+            if (up) nd = TDIR_UP;
+            else if (right) nd = TDIR_RIGHT;
+            else if (down) nd = TDIR_DOWN;
+            else if (left) nd = TDIR_LEFT;
+            if (nd >= 0) {
+                if ((nd + 2) % 4 != g_snake.dir) g_snake.queued = nd;
+                audio_play(SND_SWITCH);
+            }
+        }
+        return 1;
+    }
+
+    if (p->kind == PAGE_TANK) {
+        if (helpkey && press == 1) {
+            g_tank.help = !g_tank.help;
+            if (!g_tank.help) g_tank.next = now + 80;
+            audio_play(SND_SELECT);
+            return 1;
+        }
+        if (g_tank.help) {
+            if (press == 1 && (esc || back || enter)) { g_tank.help = 0; g_tank.next = now + 80; audio_play(SND_BACK); }
+            return 1;
+        }
+        if (press == 1 && (esc || back)) { audio_play(SND_BACK); pop_page(); return 1; }
+        if (g_tank.over) {
+            if (press == 1 && (space || enter)) {
+                tank_reset_state(now);
+                audio_play(SND_ENTER);
+            }
+            return 1;
+        }
+        if (up) tank_move_player(TDIR_UP);
+        else if (right) tank_move_player(TDIR_RIGHT);
+        else if (down) tank_move_player(TDIR_DOWN);
+        else if (left) tank_move_player(TDIR_LEFT);
+        if (press == 1 && space) tank_player_fire();
+        return 1;
+    }
+    return 0;
+}
+
 int app_text_mode(void)
 {
     if (g_locked) return 0;
-    return top()->kind == PAGE_TEXT || top()->kind == PAGE_TERM;
+    return top()->kind == PAGE_TEXT || top()->kind == PAGE_TERM || top()->kind == PAGE_SSH;
 }
 
 int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
@@ -3163,6 +3760,10 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
     }
     if (code == 225) { if (press == 1) audio_play(SND_SELECT); brightness_change(10, now); return 1; }
     if (code == 224) { if (press == 1) audio_play(SND_SELECT); brightness_change(-10, now); return 1; }
+
+    if (top()->kind == PAGE_SSH || top()->kind == PAGE_IPINFO ||
+        top()->kind == PAGE_SNAKE || top()->kind == PAGE_TANK)
+        return extra_page_key(code, press, shift, ctrl, caps, now);
 
     if (top()->kind == PAGE_TERM) {
         if (g_term_exited) {
@@ -3763,6 +4364,19 @@ int app_tick(long long now)
         }
         return dirty;
     }
+    if (top()->kind == PAGE_SNAKE && g_snake.state == SNAKE_PLAY && now >= g_snake.next) {
+        snake_tick(now);
+        dirty = 1;
+    }
+    if (top()->kind == PAGE_TANK && !g_tank.over && !g_tank.help && now >= g_tank.next) {
+        tank_tick(now);
+        dirty = 1;
+    }
+    if (top()->kind == PAGE_IPINFO && now >= g_ip_next) {
+        ip_refresh(top());
+        g_ip_next = now + 1000;
+        dirty = 1;
+    }
     if (top()->kind == PAGE_TERM) {
         if (!g_sim && g_term.running) {
             if (term_read(&g_term)) dirty = 1;
@@ -3889,6 +4503,21 @@ int app_poll_ms(long long now)
             if (rem < 16) rem = 16;
             if (rem < next) next = rem;
         }
+    }
+    if (top()->kind == PAGE_SNAKE && g_snake.state == SNAKE_PLAY) {
+        long long rem = g_snake.next - now;
+        if (rem < 16) rem = 16;
+        if (rem < next) next = rem;
+    }
+    if (top()->kind == PAGE_TANK && !g_tank.over && !g_tank.help) {
+        long long rem = g_tank.next - now;
+        if (rem < 16) rem = 16;
+        if (rem < next) next = rem;
+    }
+    if (top()->kind == PAGE_IPINFO) {
+        long long rem = g_ip_next - now;
+        if (rem < 16) rem = 16;
+        if (rem < next) next = rem;
     }
     if (g_locked) return 500;
     if (top()->kind == PAGE_TEXT) {
@@ -4134,7 +4763,11 @@ static void render_cats(long long now)
     const char *mdl = g_dev.model;
     if (strncmp(mdl, "M5Stack ", 8) == 0) mdl += 8;
     snprintf(model, sizeof(model), "%s", mdl[0] ? mdl : "-");
-    if (g_dev.mem_total_mb > 0) snprintf(mem, sizeof(mem), "%d/%d MB", g_dev.mem_total_mb, g_dev.mem_avail_mb);
+    if (g_dev.mem_total_mb > 0) {
+        int used_mb = g_dev.mem_total_mb - g_dev.mem_avail_mb;
+        if (used_mb < 0) used_mb = 0;
+        snprintf(mem, sizeof(mem), "%d/%d MB", used_mb, g_dev.mem_total_mb);
+    }
     else snprintf(mem, sizeof(mem), "-");
     snprintf(ip, sizeof(ip), "%s", sys_ip_address());
     float ly = 85.5f;
@@ -4197,7 +4830,11 @@ static void render_device_page(long long now)
     const char *mdl = g_dev.model;
     if (strncmp(mdl, "M5Stack ", 8) == 0) mdl += 8;
     snprintf(model, sizeof(model), "%s", mdl[0] ? mdl : "-");
-    if (g_dev.mem_total_mb > 0) snprintf(mem, sizeof(mem), "%d/%d MB", g_dev.mem_total_mb, g_dev.mem_avail_mb);
+    if (g_dev.mem_total_mb > 0) {
+        int used_mb = g_dev.mem_total_mb - g_dev.mem_avail_mb;
+        if (used_mb < 0) used_mb = 0;
+        snprintf(mem, sizeof(mem), "%d/%d MB", used_mb, g_dev.mem_total_mb);
+    }
     else snprintf(mem, sizeof(mem), "-");
     compact_no_spaces(used, u2, sizeof(u2));
     compact_no_spaces(total, t2, sizeof(t2));
@@ -4287,6 +4924,7 @@ static const char *item_top_title(const ItemDef *it)
     case IT_DEVICE: return L("设备信息", "Device");
     case IT_ABOUT: return L("关于许可", "About");
     case IT_TAB_TOPBAR: return L("Tab 顶栏", "Tab Topbar");
+    case IT_SWITCH_OFFICIAL: return L("官方桌面", "Official Desktop");
     case IT_DARKTIME: return L("自动熄屏", "Screen Off");
     case IT_KEYSOUND: return L("按键音效", "Key Sounds");
     default: return cfg_lang ? it->en : it->zh;
@@ -4756,7 +5394,7 @@ static int term_utf8_enc(uint32_t cp, char *out)
 static void render_term(long long now)
 {
     Page *p = top();
-    const char *title = (p->top == 2) ? "Python" : "CLI";
+    const char *title = (p->top == 2) ? "Python" : (p->top == 3 ? "SSH" : "CLI");
     const uint16_t tbg = RGB565(8, 13, 22);
     const uint16_t tfg = RGB565(225, 235, 245);
     draw_bg();
@@ -4838,6 +5476,265 @@ static void render_term(long long now)
     draw_bottom(lhints, 1, rhints, 1);
 }
 
+static void draw_help_box(const char *title, const char *const *lines, int n)
+{
+    if (n > 4) n = 4;
+    int h = 34 + n * 18;
+    int y = 26 + (119 - h) / 2;
+    gfx_blend_rect_rgb(0, 26, FB_W, 119, RGB565(2, 5, 10), 155);
+    gfx_rrect(20, (float)y, 280, (float)h, 10, C_CARD, 252);
+    gfx_rrect_stroke(20.5f, (float)y + 0.5f, 279, (float)h - 1, 9.5f, 1.0f, C_HL_EDGE, 230);
+    draw_text_fit_cy(160, (float)(y + 17), title, UI_FS, 252, C_ACCENT, 255, 1);
+    for (int i = 0; i < n; i++)
+        draw_text_fit_cy(32, (float)(y + 36 + i * 18), lines[i], UI_FS, 256, C_TEXT, 255, 0);
+}
+
+static void render_ssh(long long now)
+{
+    draw_bg();
+    draw_topbar(L("SSH 客户端", "SSH Client"), now);
+    gfx_rrect(4, 27, 312, 115, 9, C_CARD, 255);
+    gfx_rrect_stroke(4.5f, 27.5f, 311.0f, 114.0f, 8.5f, 1.0f, C_CARD_EDGE, 255);
+    const char *labels[3] = { L("主机", "Host"), L("端口", "Port"), L("用户", "User") };
+    for (int i = 0; i < 3; i++) {
+        float ry = 35.0f + i * 24.0f;
+        float cy = ry + 10.0f;
+        int sel = (i == g_ssh_field && !g_ssh_help);
+        if (sel) {
+            gfx_rrect(7, ry, 306, 20.2f, 6.8f, C_HL, 255);
+            gfx_rrect_stroke(7.5f, ry + 0.5f, 305, 19.2f, 6.3f, 1.0f, C_HL_EDGE, 190);
+            gfx_rrect(10.5f, cy - 6.2f, 2.8f, 12.4f, 1.4f, C_ACCENT, 255);
+        }
+        draw_text_fit_cy(18, cy, labels[i], UI_FS, 44.0f, sel ? C_TEXT : C_DIM, 255, 0);
+        char val[160];
+        snprintf(val, sizeof(val), "%s%s", g_ssh_edit[i], sel ? "_" : "");
+        draw_text_fit_cy(64, cy, val, UI_FS, 234.0f, sel ? C_TEXT : C_DIM, 255, 0);
+    }
+    if (g_ssh_status[0])
+        draw_text_fit_cy(160, 125.0f, g_ssh_status, UI_FS, 284.0f,
+                         g_ssh_status_err ? C_RED : C_GREEN, 255, 1);
+    Hint lh[] = {
+        { IC_ARROW_UP, "", "" },
+        { IC_ARROW_DOWN, "", L("选择", "Sel") },
+    };
+    Hint rh[] = {
+        { 0, "Tab", L("保存", "Save") },
+        { 0, "OK", L("连接", "Connect") },
+    };
+    draw_bottom(lh, 2, rh, 2);
+    if (g_ssh_help) {
+        const char *lines[4] = {
+            L("↑↓ 选择输入项", "Up/Down: choose field"),
+            L("Tab 保存配置", "Tab: save profile"),
+            L("OK 连接并打开终端", "OK: connect in terminal"),
+            L("Esc 返回，Fn+H 帮助", "Esc: back, Fn+H: help"),
+        };
+        draw_help_box(L("SSH 帮助", "SSH Help"), lines, 4);
+    }
+}
+
+static void render_ipinfo(long long now)
+{
+    Page *p = top();
+    draw_bg();
+    draw_topbar("IP INFO", now);
+    gfx_rrect(4, 27, 312, 115, 9, C_CARD, 255);
+    gfx_rrect_stroke(4.5f, 27.5f, 311.0f, 114.0f, 8.5f, 1.0f, C_CARD_EDGE, 255);
+    char user[64], host[128];
+    sys_account_info(user, sizeof(user), host, sizeof(host));
+    char head[160];
+    snprintf(head, sizeof(head), "%s", host[0] ? host : "M5StackZero");
+    draw_text_fit_cy(160, 35.5f, head, UI_FS, 284.0f, C_ACCENT, 255, 1);
+    if (g_ip_n <= 0) {
+        draw_text_fit_cy(160, 83.0f, L("未发现网络接口", "No network interface found."),
+                         UI_FS, 280.0f, C_DIM, 255, 1);
+    } else {
+        const int rows = 4;
+        for (int r = 0; r < rows; r++) {
+            int idx = p->top + r;
+            if (idx >= g_ip_n) break;
+            NetIface *it = &g_ip_if[idx];
+            float ry = 44.0f + r * 21.5f;
+            float cy = ry + 10.1f;
+            int sel = (idx == p->sel);
+            if (sel) {
+                gfx_rrect(7, ry, 306, 20.2f, 6.6f, C_HL, 255);
+                gfx_rrect_stroke(7.5f, ry + 0.5f, 305, 19.2f, 6.2f, 1.0f, C_HL_EDGE, 185);
+                gfx_rrect(10.5f, cy - 6.0f, 2.8f, 12.0f, 1.4f, C_ACCENT, 255);
+            }
+            gfx_circle(21.0f, cy, 2.6f, it->up ? C_GREEN : C_DIMMER, 255);
+            draw_text_fit_cy(28, cy, it->name, UI_FS, 62.0f, sel ? C_TEXT : C_DIM, 255, 0);
+            char addr[96];
+            int pref = ip_mask_prefix(it->netmask);
+            if (pref >= 0 && strcmp(it->addr, "-") != 0)
+                snprintf(addr, sizeof(addr), "%s/%d", it->addr, pref);
+            else
+                snprintf(addr, sizeof(addr), "%s", it->addr);
+            draw_text_fit_cy(95, cy, addr, UI_FS, 154.0f, sel ? C_TEXT : C_DIM, 255, 0);
+            draw_text_fit_cy(301, cy, it->up ? "UP" : "DOWN", UI_FS, 44.0f,
+                             it->up ? C_GREEN : C_DIMMER, 255, 2);
+        }
+        if (g_ip_n > rows) {
+            float track_y = 32.0f, track_h = 103.0f;
+            gfx_rrect(312.4f, track_y, 2.0f, track_h, 1.0f, gfx_dim(C_CARD_EDGE, 180), 255);
+            float th = track_h * (float)rows / (float)g_ip_n;
+            if (th < 10.0f) th = 10.0f;
+            float max_top = (float)(g_ip_n - rows);
+            float pos = max_top > 0 ? (float)p->top / max_top : 0.0f;
+            gfx_rrect(312.4f, track_y + (track_h - th) * pos, 2.0f, th, 1.0f, C_ACCENT, 255);
+        }
+    }
+    Hint lh[] = {
+        { IC_ARROW_UP, "", "" },
+        { IC_ARROW_DOWN, "", L("选择", "Sel") },
+        { 0, "F1", L("帮助", "Help") },
+    };
+    Hint rh[] = { { 0, "Esc", L("返回", "Back") } };
+    draw_bottom(lh, 3, rh, 1);
+    if (g_ip_help) {
+        const char *lines[4] = {
+            L("显示本机网络接口与 IPv4", "Lists local interfaces and IPv4"),
+            L("IPv4/掩码前缀，圆点表示连接状态", "IPv4/prefix; dot shows link state"),
+            L("↑↓ 选择接口", "Up/Down: select interface"),
+            L("每 1 秒自动刷新", "Refreshes every second"),
+        };
+        draw_help_box(L("IP 帮助", "IP Help"), lines, 4);
+    }
+}
+
+static void render_snake(long long now)
+{
+    draw_bg();
+    draw_topbar(L("贪吃蛇", "Snake"), now);
+    const uint16_t bg = RGB565(13, 17, 23);
+    const uint16_t gridc = RGB565(25, 34, 46);
+    const uint16_t body = RGB565(46, 204, 113);
+    const uint16_t head = RGB565(61, 255, 133);
+    const uint16_t food = RGB565(231, 76, 60);
+    const uint16_t txt = RGB565(230, 237, 243);
+    const uint16_t dim = RGB565(126, 168, 216);
+    gfx_rrect(4, 27, 312, 115, 9, bg, 255);
+    gfx_rrect_stroke(4.5f, 27.5f, 311.0f, 114.0f, 8.5f, 1.0f, RGB565(31, 58, 95), 230);
+    char sc[48];
+    snprintf(sc, sizeof(sc), L("得分 %d", "Score %d"), g_snake.score);
+    draw_text_fit_cy(306, 35.5f, sc, UI_FS, 120.0f, dim, 255, 2);
+    const float gx = 60.0f, gy = 44.0f, cell = 5.0f;
+    const float gw = 40 * cell, gh = 18 * cell;
+    for (int c = 0; c <= 40; c++)
+        gfx_fill_rect(gx + c * cell, gy, 0.5f, gh, gridc);
+    for (int r = 0; r <= 18; r++)
+        gfx_fill_rect(gx, gy + r * cell, gw, 0.5f, gridc);
+    gfx_rrect(gx + g_snake.foodx * cell + 0.5f, gy + g_snake.foody * cell + 0.5f, cell - 1, cell - 1, 1.2f, food, 255);
+    for (int i = g_snake.len - 1; i >= 0; i--) {
+        int x = g_snake.sx[i], y = g_snake.sy[i];
+        if (x < 0 || x >= 40 || y < 0 || y >= 18) continue;
+        gfx_rrect(gx + x * cell + 0.4f, gy + y * cell + 0.4f, cell - 0.8f, cell - 0.8f, 1.0f,
+                  i == 0 ? head : body, 255);
+    }
+    if (g_snake.state == SNAKE_READY) {
+        gfx_blend_rect_rgb(gx, gy, gw, gh, RGB565(3, 6, 12), 160);
+        draw_text_fit_cy(160, 67, L("经典贪吃蛇", "Classic Snake"), UI_FS, 200, txt, 255, 1);
+        draw_text_fit_cy(160, 86, L("方向键 / F X Z C 移动", "Arrows / F X Z C: move"),
+                         UI_FS, 250, dim, 255, 1);
+        draw_text_fit_cy(160, 104, L("OK 开始 · Esc 退出", "OK: start · Esc: exit"),
+                         UI_FS, 250, dim, 255, 1);
+    } else if (g_snake.state == SNAKE_OVER) {
+        gfx_blend_rect_rgb(gx, gy, gw, gh, RGB565(3, 6, 12), 175);
+        draw_text_fit_cy(160, 63, L("游戏结束！", "Game Over!"), UI_FS, 230, txt, 255, 1);
+        char msg[64];
+        snprintf(msg, sizeof(msg), L("得分 %d", "Score %d"), g_snake.score);
+        draw_text_fit_cy(160, 82, msg, UI_FS, 230, dim, 255, 1);
+        draw_text_fit_cy(160, 101, L("OK 重新开始 · Esc 退出", "OK: restart · Esc: quit"),
+                         UI_FS, 260, dim, 255, 1);
+    }
+    Hint lh[] = { { 0, "OK", L("开始", "Start") } };
+    Hint rh[] = { { 0, "Esc", L("返回", "Back") } };
+    if (g_snake.state == SNAKE_PLAY) {
+        lh[0].key = ""; lh[0].icon = IC_ARROW_LEFT;
+        Hint lh2[] = { { IC_ARROW_LEFT, "", "" }, { IC_ARROW_RIGHT, "", L("移动", "Move") } };
+        Hint rh2[] = { { 0, "Esc", L("暂停", "Pause") } };
+        draw_bottom(lh2, 2, rh2, 1);
+        return;
+    }
+    if (g_snake.state == SNAKE_OVER) lh[0].label = L("重来", "Restart");
+    draw_bottom(lh, 1, rh, 1);
+    (void)now;
+}
+
+static void tank_draw_unit(float x, float y, uint16_t color, int dir)
+{
+    gfx_rrect(x + 1.6f, y + 1.6f, 7.8f, 7.8f, 1.8f, color, 255);
+    gfx_rrect(x + 3.4f, y + 3.4f, 4.2f, 4.2f, 1.0f, RGB565(16, 27, 32), 255);
+    gfx_circle(x + 5.5f, y + 5.5f, 2.0f, color, 255);
+    if (dir == TDIR_UP) gfx_fill_rect(x + 4.8f, y + 0.4f, 1.4f, 5.2f, color);
+    else if (dir == TDIR_DOWN) gfx_fill_rect(x + 4.8f, y + 5.4f, 1.4f, 5.2f, color);
+    else if (dir == TDIR_LEFT) gfx_fill_rect(x + 0.4f, y + 4.8f, 5.2f, 1.4f, color);
+    else gfx_fill_rect(x + 5.4f, y + 4.8f, 5.2f, 1.4f, color);
+}
+
+static void render_tank(long long now)
+{
+    draw_bg();
+    draw_topbar(L("坦克大战", "Tank"), now);
+    const uint16_t bg = RGB565(11, 15, 20);
+    const uint16_t line = RGB565(24, 34, 45);
+    const uint16_t ptxt = RGB565(230, 237, 243);
+    const uint16_t dim = RGB565(126, 168, 216);
+    const uint16_t pcol = RGB565(53, 208, 127);
+    const uint16_t ecol = RGB565(230, 80, 69);
+    const uint16_t pb = RGB565(244, 208, 63);
+    const uint16_t eb = RGB565(255, 140, 66);
+    gfx_rrect(4, 27, 312, 115, 9, bg, 255);
+    gfx_rrect_stroke(4.5f, 27.5f, 311.0f, 114.0f, 8.5f, 1.0f, RGB565(47, 63, 79), 255);
+    char sc[64];
+    snprintf(sc, sizeof(sc), L("得分 %d  敌人 %d", "Score %d  Enemy %d"),
+             g_tank.score, tank_enemies_left());
+    draw_text_fit_cy(16, 36.5f, sc, UI_FS, 288.0f, dim, 255, 0);
+    const float gx = 61.0f, gy = 47.0f, cell = 11.0f;
+    const float gw = 18 * cell, gh = 8 * cell;
+    for (int c = 0; c <= 18; c++) gfx_fill_rect(gx + c * cell, gy, 0.5f, gh, line);
+    for (int r = 0; r <= 8; r++) gfx_fill_rect(gx, gy + r * cell, gw, 0.5f, line);
+    for (int i = 0; i < 5; i++) if (g_tank.en[i].alive)
+        tank_draw_unit(gx + g_tank.en[i].x * cell, gy + g_tank.en[i].y * cell, ecol, g_tank.en[i].dir);
+    if (g_tank.palive)
+        tank_draw_unit(gx + g_tank.px * cell, gy + g_tank.py * cell, pcol, g_tank.pdir);
+    for (int i = 0; i < 24; i++) if (g_tank.bl[i].alive)
+        gfx_circle(gx + g_tank.bl[i].x * cell + cell * 0.5f,
+                   gy + g_tank.bl[i].y * cell + cell * 0.5f, 2.1f,
+                   g_tank.bl[i].player ? pb : eb, 255);
+    if (g_tank.over) {
+        gfx_rrect(50, 62, 220, 52, 9, RGB565(17, 24, 39), 246);
+        gfx_rrect_stroke(50.5f, 62.5f, 219, 51, 8.5f, 2.0f, g_tank.won ? C_GREEN : C_RED, 255);
+        draw_text_fit_cy(160, 80, g_tank.won ? L("胜利！", "YOU WIN") : L("游戏结束", "GAME OVER"),
+                         UI_FS, 200, g_tank.won ? C_GREEN : C_RED, 255, 1);
+        draw_text_fit_cy(160, 99, L("空格 / OK 重新开始", "Space / OK: restart"),
+                         UI_FS, 204, ptxt, 255, 1);
+    }
+    if (g_tank.over) {
+        Hint lh[] = { { 0, "OK", L("重来", "Restart") } };
+        Hint rh[] = { { 0, "Esc", L("返回", "Back") } };
+        draw_bottom(lh, 1, rh, 1);
+    } else {
+        Hint lh[] = {
+            { IC_ARROW_LEFT, "", "" },
+            { IC_ARROW_RIGHT, "", L("移动", "Move") },
+            { 0, "Space", L("开火", "Fire") },
+        };
+        Hint rh[] = { { 0, "Esc", L("返回", "Back") } };
+        draw_bottom(lh, 3, rh, 1);
+    }
+    if (g_tank.help) {
+        const char *lines[4] = {
+            L("方向键 / F X Z C：移动", "Arrows / F X Z C: move"),
+            L("空格：开火", "Space: fire"),
+            L("获胜：消灭全部敌人", "Win: destroy all enemies"),
+            L("失败：被敌方炮弹击中", "Lose: hit by enemy bullet"),
+        };
+        draw_help_box(L("坦克大战帮助", "Tank Help"), lines, 4);
+    }
+    (void)now;
+}
+
 static void draw_longpress_ring(long long now)
 {
     long long t0; int dur;
@@ -4885,6 +5782,10 @@ void app_render(long long now)
     case PAGE_TIMESET: render_timeset(now); break;
     case PAGE_CONFIRM: render_confirm(now); break;
     case PAGE_TERM: render_term(now); break;
+    case PAGE_SSH: render_ssh(now); break;
+    case PAGE_IPINFO: render_ipinfo(now); break;
+    case PAGE_SNAKE: render_snake(now); break;
+    case PAGE_TANK: render_tank(now); break;
     default: render_home(now); break;
     }
     if (p->kind != PAGE_WIFI) draw_toast(now);
@@ -5027,6 +5928,27 @@ int app_sim_screen(const char *name)
     if (!strcmp(name, "btscan")) {
         g_bt_mode = 1; g_bt_n = sys_bt_scan(g_bt, 24, 0); g_bt_sel = 1; g_bt_top = 0; g_bt_connected_idx = 0;
         Page p = {0}; p.kind = PAGE_BT; push_page(&p); return 1;
+    }
+    if (!strcmp(name, "ssh")) { open_ssh_page(now); return 1; }
+    if (!strcmp(name, "ipinfo")) { open_ipinfo(now); return 1; }
+    if (!strcmp(name, "snake")) {
+        open_snake(now);
+        g_snake.state = SNAKE_PLAY;
+        g_snake.len = 9;
+        for (int i = 1; i < g_snake.len; i++) { g_snake.sx[i] = 20 - i; g_snake.sy[i] = 9; }
+        g_snake.score = 60;
+        g_snake.foodx = 27; g_snake.foody = 7;
+        g_snake.next = now + 200;
+        return 1;
+    }
+    if (!strcmp(name, "tank")) {
+        open_tank(now);
+        g_tank.en[0].y = 2;
+        g_tank.en[1].y = 1; g_tank.en[1].x = 6;
+        g_tank.bl[0].x = 9; g_tank.bl[0].y = 5; g_tank.bl[0].dir = TDIR_UP; g_tank.bl[0].player = 1; g_tank.bl[0].alive = 1;
+        g_tank.score = 100; g_tank.tick = 3;
+        g_tank.next = now + 80;
+        return 1;
     }
     if (!strcmp(name, "cli")) { open_term(1, now); return 1; }
     if (!strcmp(name, "python")) { open_term(2, now); return 1; }

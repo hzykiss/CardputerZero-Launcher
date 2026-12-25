@@ -7,7 +7,9 @@
 - 直接渲染 `/dev/fb0`（320×170，RGB565）并读取 evdev 键盘，不依赖 Wayland/X11 或 SDL。
 - rg34xxsp 风格界面：顶栏、底部按键提示、弹性滑动应用栏、全量应用抽屉、应用管理菜单、设置分类与条目页面。
 - 图标、字体与音效使用 Cardputer Zero 官方 APPLaunch 资源；界面支持简体中文/英文。
-- 内置 CLI（bash）与 Python（python3）应用：使用真实 PTY 的嵌入式终端页面，支持交互输入与回滚滚动。
+- 内置官方内嵌应用：设置、应用商店、CLI（优先 zsh，否则 bash）、Python、SSH 客户端、IP 面板、计算器、贪吃蛇、坦克大战。CLI/Python/SSH 使用真实 PTY 的嵌入式终端页面，支持交互输入与回滚滚动。
+- 启动器设置新增“切换到官方桌面”；官方桌面增加 `Zero Launcher` 应用（`zero-launcher.desktop`）可随时切回本启动器。
+- 设备信息与设置预览内存按“已用/总量 MB”显示（例如 `186/353 MB`）。
 - 13 个设置分类：屏幕、声音、Wi-Fi、以太网、蓝牙、键盘、扩展口、电池、开发者（ADB）、用户、日期与时间、系统、启动器设置。
 - 顶栏快捷设置：亮度、音量、蓝牙、Wi-Fi、电池、电源、时钟/日历；支持 SYM 打开的图标显示与顺序编辑。
 - 启动器首页滑动栏为可自定义列表；抽屉始终显示全部已安装应用（含官方商店新装应用自动发现）。
@@ -59,13 +61,31 @@
 - 按住期间从 100 ms 起在右上角（电池/电源状态图标下方）显示圆环进度与剩余秒数（约 3、2、1），每 100 ms 刷新；松手、触发、取消或离开页面立即消失。
 - 倒计时与弹窗/菜单互斥，不会覆盖遥控或文本输入状态。
 
-### CLI / Python 终端
+### CLI / Python / SSH 终端
 
-- 首页或抽屉中的 **CLI** / **Python** 应用会打开内置终端页（不是外部桌面程序）。
+- 首页或抽屉中的 **CLI** / **Python** / **SSH** 应用会打开内置终端页（不是外部桌面程序）。SSH 连接前先填写主机/端口/用户，连接成功后复用同一个 PTY 终端页，退出 SSH 后返回表单页。
 - 可直接使用键盘输入命令；方向键、Home/End、Tab、退格、回车、Ctrl+字母会转义后送入 PTY。
 - PageUp / PageDown 浏览 64 行历史输出；屏幕右下显示滚动条。
 - 短按 Esc 会向终端发送 ESC；**按住 Esc 3 秒**强制退出并返回首页（右上角显示圆环倒计时）。
-- 子进程（bash / python3）退出后显示 `-- Press any key to exit --`，按任意键返回首页。
+- 子进程（bash / python3 / ssh）退出后显示 `-- Press any key to exit --`，按任意键返回首页。
+
+### SSH 客户端
+
+- 表单位置：主机、端口、用户三行，默认 `192.168.1.1` / `22` / `pi`，保存在配置 `ssh_host`、`ssh_port`、`ssh_user`。
+- 上/下（仅真实方向键）切换字段——文本输入中 F/X/Z/C 仍是普通字符，不再映射为方向；Tab 校验并保存配置；OK 校验、保存并连接；Esc/返回退出；F1 切换帮助。
+- 校验规则与官方一致：主机必填、主机/用户不得以 `-` 开头或含空白、端口允许为空否则必须为 1..65535；连接参数为 `ssh -o StrictHostKeyChecking=no -o ConnectTimeout=20 [-p 端口] [用户@]主机`。
+
+### IP 面板
+
+- 列出全部 IPv4 接口（按名称排序），显示地址/前缀长度与 UP/DOWN，1 秒自动刷新；上/下循环选择，F1 帮助，Esc 返回。
+
+### 贪吃蛇
+
+- 40×18 网格；OK 开始/重开，方向键（非文本页下 F/X/Z/C 也可）控制方向，Esc 暂停回 READY 或退出；吃食物 +10 分，撞墙或自身结束。
+
+### 坦克大战
+
+- 18×8 网格；方向键移动，空格开火，OK/空格在结束后重开，F1 帮助，Esc 返回；击败全部 5 个敌人获胜，被敌方炮弹击中失败。
 
 ### 设置页
 
@@ -104,6 +124,12 @@
 - 任意键唤醒并恢复亮度，OK（Enter）解锁；锁定时其他按键播放 blocked 音效。
 - 锁屏文案统一使用 OK 作为确认键提示。
 
+### 切换回官方桌面 / 官方桌面切回本启动器
+
+- 本启动器：设置 → 启动器设置 → “切换到官方桌面”。若本启动器是从官方桌面启动的（`--from-official` / `ZERO_FROM_OFFICIAL`），只需退出即回到等待中的官方 APPLaunch；否则阻塞启动 `/usr/share/APPLaunch/bin/M5CardputerZero-APPLaunch`，退出后再刷新状态。
+- 官方桌面：部署 `launcher/official-desktop/zero-launcher.desktop` 到 `/usr/share/APPLaunch/applications/zero-launcher.desktop`（`Name=Zero Launcher`、`Exec=/usr/local/bin/zero-launcher --from-official`、`Icon=share/images/setting_100.png`）。官方桌面会把它列为可启动应用；本启动器扫描应用列表时跳过该文件，避免重复显示自己。
+- 切换前本启动器会通过 `/usr/local/bin/zero-priv display-prepare` 停止 `fb_load.service` 并解除 fb0 blank，避免官方启动器被 M5Stack 启动画面/DRM master 遮挡。
+
 ## 配置文件
 
 ### `~/.config/zero-launcher/conf`
@@ -124,6 +150,9 @@ bt_named_only=1
 tab_bar=0
 bar_order=1,8,2,3,4,5,6,7
 bar_on=1,1,1,1,1,1,1,1
+ssh_host=192.168.1.1
+ssh_port=22
+ssh_user=pi
 ```
 
 | 键 | 取值 | 含义 |
@@ -141,6 +170,9 @@ bar_on=1,1,1,1,1,1,1,1
 | `tab_bar` | 0/1 | 1：首页 Tab 聚焦顶栏；0：首页 Up 聚焦顶栏，Tab 不再进入顶栏 |
 | `bar_order` | 1..8 唯一序列 | 顶栏图标视觉顺序（默认 1,8,2,3,4,5,6,7）；缺失项自动补全，保存时规范化为 1,8 在前、其余保留相对顺序 |
 | `bar_on` | 8 个 0/1 | 与 `bar_order` 对应位置各图标显示/隐藏；读取旧配置时按图标 ID 迁移；固定项 1/8 自动恢复显示 |
+| `ssh_host` | 字符串 | SSH 表单保存的主机，默认 `192.168.1.1` |
+| `ssh_port` | 字符串 | SSH 端口，默认 `22`（可留空） |
+| `ssh_user` | 字符串 | SSH 用户名，默认 `pi`（可留空） |
 
 顶栏图标 ID：`1` 设置、`2` 亮度、`3` 音量、`4` 蓝牙、`5` Wi-Fi、`6` 电池、`7` 电源、`8` 时钟。
 

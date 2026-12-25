@@ -171,11 +171,32 @@ static void fb_flush(FbDev *fb)
     }
 }
 
+static FbDev g_fbdev;
+static int g_fb_ready = 0;
+static int g_kbd_fd = -1;
+
 static void on_present(void)
 {
     /* flush quickly while a blocking child process (nmcli/bluetoothctl) runs */
-    struct fb_var_screeninfo v;
-    (void)v;
+    if (!g_fb_ready) return;
+    app_render(sys_now_ms());
+    fb_flush(&g_fbdev);
+}
+
+static void drain_input(void)
+{
+    if (g_kbd_fd < 0) return;
+    struct input_event ev[64];
+    for (;;) {
+        fd_set rfds;
+        FD_ZERO(&rfds);
+        FD_SET(g_kbd_fd, &rfds);
+        struct timeval tv = { 0, 0 };
+        int r = select(g_kbd_fd + 1, &rfds, NULL, NULL, &tv);
+        if (r <= 0 || !FD_ISSET(g_kbd_fd, &rfds)) break;
+        ssize_t n = read(g_kbd_fd, ev, sizeof(ev));
+        if (n <= 0) break;
+    }
 }
 
 /* The stock boot splash daemon (fb_load.service) holds DRM master until it
@@ -218,6 +239,10 @@ static int device_main(void)
     FbDev fb;
     int kbd = wait_display_and_input(&fb);
     if (kbd < 0) return 0;
+    g_fbdev = fb;
+    g_fb_ready = 1;
+    g_kbd_fd = kbd;
+    sys_drain_input_cb = drain_input;
     prepare_display();
     if (gfx_font_load(font_path()) != 0) {
         fprintf(stderr, "font load failed: %s\n", font_path());
@@ -279,6 +304,8 @@ static int device_main(void)
 
 int main(int argc, char **argv)
 {
+    for (int i = 1; i < argc; i++)
+        if (strcmp(argv[i], "--from-official") == 0) { setenv("ZERO_FROM_OFFICIAL", "1", 1); break; }
     if (argc >= 3 && strcmp(argv[1], "--sim") == 0) {
         const char *screen = argc >= 4 ? argv[3] : "home";
         /* usage: launcher --sim <out.ppm> <screen> [zh|en] */

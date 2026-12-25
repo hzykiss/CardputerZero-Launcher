@@ -55,6 +55,13 @@ typedef struct {
     int auths;
 } AdbInfo;
 
+typedef struct {
+    char name[32];
+    char addr[64];
+    char netmask[64];
+    int up;
+} NetIface;
+
 extern int g_sim;
 extern void (*sys_present_cb)(void);
 extern void (*sys_drain_input_cb)(void);
@@ -96,6 +103,10 @@ extern int cfg_eth_on;
 extern int cfg_sound;     /* key sound effects on/off, default 1 */
 extern int cfg_bt_named_only; /* hide unnamed BT devices (official default 1) */
 extern int cfg_tab_bar; /* home Tab enters top bar (0: Up enters top bar) */
+/* Saved SSH connection profile (official keys ssh_host/ssh_port/ssh_user). */
+extern char cfg_ssh_host[128];
+extern char cfg_ssh_port[16];
+extern char cfg_ssh_user[128];
 #define CFG_BAR_MAX 8
 /* Top-bar quick icons (1..8): screen order left->right and visibility. */
 extern int cfg_bar_order[CFG_BAR_MAX];
@@ -159,6 +170,7 @@ int  sys_reboot(void);
 int  sys_poweroff(void);
 int  sys_launch(const char *cmd);
 const char *sys_ip_address(void);
+int  sys_net_ifaces(NetIface *out, int max);
 void sys_account_info(char *user, size_t un, char *host, size_t hn);
 int  sys_adb_status(AdbInfo *out);
 int  sys_adb_set(int on);

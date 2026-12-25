@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Zero Launcher
+Comment=Cardputer Zero replacement launcher
+Exec=/usr/local/bin/zero-launcher --from-official
+Icon=share/images/setting_100.png
+Terminal=false
+Type=Application
+Categories=System;

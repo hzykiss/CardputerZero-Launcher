@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <ifaddrs.h>
+#include <net/if.h>
 #include <netinet/in.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -215,6 +216,9 @@ int cfg_eth_on = 0;
 int cfg_sound = 1;
 int cfg_bt_named_only = 1;
 int cfg_tab_bar = 1; /* home Tab focuses top bar; off => Up focuses top bar */
+char cfg_ssh_host[128] = "192.168.1.1";
+char cfg_ssh_port[16] = "22";
+char cfg_ssh_user[128] = "pi";
 /* Values match QS_* in app.c: settings,bright,vol,bt,wifi,batt,power,clock. */
 int cfg_bar_order[CFG_BAR_MAX] = { 1, 8, 2, 3, 4, 5, 6, 7 };
 int cfg_bar_on[CFG_BAR_MAX] = { 1, 1, 1, 1, 1, 1, 1, 1 };
@@ -242,7 +246,10 @@ void cfg_load(void)
         else snprintf(g_cfg_path, sizeof(g_cfg_path), "%s/.config/zero-launcher/conf", sys_home());
     }
     char buf[1024];
-    if (sys_read_file(g_cfg_path, buf, sizeof(buf)) < 0) return;
+    /* On a fresh install there is no config file yet; keep parsing as an
+       empty config so the defaults still flow through the canonicalization
+       block below (otherwise cfg_bar_order would remain the legacy array). */
+    if (sys_read_file(g_cfg_path, buf, sizeof(buf)) < 0) buf[0] = 0;
     char *save = NULL;
     for (char *line = strtok_r(buf, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
         char *eq = strchr(line, '=');
@@ -265,6 +272,9 @@ void cfg_load(void)
         else if (strcmp(k, "sound") == 0) cfg_sound = atoi(v) ? 1 : 0;
         else if (strcmp(k, "bt_named_only") == 0) cfg_bt_named_only = atoi(v) ? 1 : 0;
         else if (strcmp(k, "tab_bar") == 0) cfg_tab_bar = atoi(v) ? 1 : 0;
+        else if (strcmp(k, "ssh_host") == 0) snprintf(cfg_ssh_host, sizeof(cfg_ssh_host), "%.127s", v);
+        else if (strcmp(k, "ssh_port") == 0) snprintf(cfg_ssh_port, sizeof(cfg_ssh_port), "%.15s", v);
+        else if (strcmp(k, "ssh_user") == 0) snprintf(cfg_ssh_user, sizeof(cfg_ssh_user), "%.127s", v);
         else if (strcmp(k, "bar_order") == 0) {
             int vals[CFG_BAR_MAX], n = 0, ok = 1, seen[CFG_BAR_MAX + 1] = {0};
             const char *p = v;
@@ -354,7 +364,8 @@ void cfg_save(void)
     for (int i = 0; i < CFG_BAR_MAX; i++) fprintf(f, "%s%d", i ? "," : "", cfg_bar_order[i]);
     fprintf(f, "\nbar_on=");
     for (int i = 0; i < CFG_BAR_MAX; i++) fprintf(f, "%s%d", i ? "," : "", cfg_bar_on[i] ? 1 : 0);
-    fprintf(f, "\n");
+    fprintf(f, "\nssh_host=%s\nssh_port=%s\nssh_user=%s\n",
+            cfg_ssh_host, cfg_ssh_port, cfg_ssh_user);
     fclose(f);
 }
 
@@ -1049,6 +1060,54 @@ const char *sys_ip_address(void)
         freeifaddrs(ifa);
     }
     return g_ip;
+}
+
+static int netiface_cmp(const void *pa, const void *pb)
+{
+    const NetIface *a = (const NetIface *)pa, *b = (const NetIface *)pb;
+    return strcmp(a->name, b->name);
+}
+
+int sys_net_ifaces(NetIface *out, int max)
+{
+    if (!out || max <= 0) return 0;
+    if (g_sim) {
+        static const NetIface sim[] = {
+            { "wlan0", "192.168.88.180", "255.255.255.0", 1 },
+            { "eth0",  "-",              "-",             0 },
+            { "usb0",  "10.15.19.82",     "255.255.255.0", 1 },
+            { "lo",    "127.0.0.1",       "255.0.0.0",     1 },
+        };
+        int n = (int)(sizeof(sim) / sizeof(sim[0]));
+        if (n > max) n = max;
+        for (int i = 0; i < n; i++) out[i] = sim[i];
+        return n;
+    }
+    int n = 0;
+    struct ifaddrs *ifa = NULL;
+    if (getifaddrs(&ifa) != 0) return 0;
+    for (struct ifaddrs *i = ifa; i; i = i->ifa_next) {
+        if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET) continue;
+        int exists = 0;
+        for (int j = 0; j < n; j++) if (strcmp(out[j].name, i->ifa_name) == 0) { exists = 1; break; }
+        if (exists || n >= max) continue;
+        NetIface *e = &out[n];
+        memset(e, 0, sizeof(*e));
+        snprintf(e->name, sizeof(e->name), "%s", i->ifa_name);
+        struct sockaddr_in *sin = (struct sockaddr_in *)i->ifa_addr;
+        if (!inet_ntop(AF_INET, &sin->sin_addr, e->addr, sizeof(e->addr)))
+            snprintf(e->addr, sizeof(e->addr), "-");
+        if (i->ifa_netmask) {
+            struct sockaddr_in *nm = (struct sockaddr_in *)i->ifa_netmask;
+            if (!inet_ntop(AF_INET, &nm->sin_addr, e->netmask, sizeof(e->netmask)))
+                snprintf(e->netmask, sizeof(e->netmask), "-");
+        } else snprintf(e->netmask, sizeof(e->netmask), "-");
+        e->up = (i->ifa_flags & IFF_UP) ? 1 : 0;
+        n++;
+    }
+    freeifaddrs(ifa);
+    if (n > 1) qsort(out, (size_t)n, sizeof(out[0]), netiface_cmp);
+    return n;
 }
 
 void sys_about_info(AboutInfo *out)
