@@ -43,6 +43,9 @@ typedef struct {
     int temp_c10;
     int remain_mah;
     int full_mah;
+    int design_mah;
+    int health_pct;
+    int power_mw;
 } BatteryInfo;
 
 typedef struct {
@@ -114,6 +117,7 @@ extern char cfg_brand[24]; /* configurable top-left brand name */
 extern char cfg_ssh_host[128];
 extern char cfg_ssh_port[16];
 extern char cfg_ssh_user[128];
+extern char cfg_ssh_key[256];
 extern int cfg_snake_hi;
 extern int cfg_tank_hi;
 #define CFG_BAR_MAX 8
@@ -175,6 +179,7 @@ int  sys_ntp_set(int on);
 int  sys_set_time(int year, int mon, int day, int hour, int min);
 void sys_localtime(struct tm *tm);
 int  sys_timezone(char *out, size_t n);
+int  sys_timezone_set(const char *tz);
 int  sys_clock_synced(void);
 int  sys_rtc_present(void);
 
@@ -189,5 +194,24 @@ int  sys_net_ifaces(NetIface *out, int max);
 void sys_account_info(char *user, size_t un, char *host, size_t hn);
 int  sys_adb_status(AdbInfo *out);
 int  sys_adb_set(int on);
+
+/* async background commands (non-blocking; poll from app_tick) */
+int  sys_async_start(char *const argv[], int timeout_ms);
+/* returns 1 when finished (writes rc + output copy), 0 while running */
+int  sys_async_poll(int id, int *rc, char *out, size_t cap);
+void sys_async_cancel(int id);
+int  sys_bt_parse_output(const char *out, BtDev *devs, int max, int paired_only);
+
+/* storage / USB management */
+int  sys_storage_list(char lines[][96], int max);
+int  sys_usb_list(char lines[][96], int max);
+int  sys_storage_cleanup(int mode); /* 0 logs, 1 caches, 2 both */
+int  sys_usb_unmount_all(void);
+
+/* screenshot / diagnostics / app management */
+int  sys_diag_export(char *path, size_t pn, const char *extra);
+int  sys_boot_time(char *out, size_t n);
+int  sys_app_uninstall(const char *desktop_file);
+int  sys_ssh_known_hosts_clear(void);
 
 #endif

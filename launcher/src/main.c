@@ -166,9 +166,35 @@ static int wait_display_and_input(FbDev *fb)
 static void fb_flush(FbDev *fb)
 {
     if (!fb->mmap_ok) return;
-    for (int y = 0; y < FB_H; y++) {
-        memcpy(fb->mem + (size_t)y * fb->line_len, g_fb + y * FB_W, FB_W * 2);
+    /* Dirty-region flush: copy only changed row spans into the shared
+     * framebuffer instead of rewriting the full 320x170 frame every tick.
+     * This keeps idle/partial updates cheap on the SPI/DSI panel path. */
+    static uint16_t prev[FB_W * FB_H];
+    static int have_prev = 0;
+    static int full = -1;
+    if (full < 0) full = getenv("ZERO_FB_FULL") && atoi(getenv("ZERO_FB_FULL")) != 0;
+    if (!have_prev || full) {
+        for (int y = 0; y < FB_H; y++)
+            memcpy(fb->mem + (size_t)y * fb->line_len, g_fb + y * FB_W, FB_W * 2);
+        memcpy(prev, g_fb, sizeof(prev));
+        have_prev = 1;
+        return;
     }
+    int dirty_rows = 0;
+    for (int y = 0; y < FB_H; y++) {
+        const uint16_t *src = g_fb + y * FB_W;
+        const uint16_t *old = prev + y * FB_W;
+        int x0 = 0;
+        while (x0 < FB_W && src[x0] == old[x0]) x0++;
+        if (x0 == FB_W) continue;
+        int x1 = FB_W - 1;
+        while (x1 > x0 && src[x1] == old[x1]) x1--;
+        int n = x1 - x0 + 1;
+        memcpy(fb->mem + (size_t)y * fb->line_len + (size_t)x0 * 2, src + x0, (size_t)n * 2);
+        memcpy(prev + y * FB_W + x0, src + x0, (size_t)n * 2);
+        dirty_rows++;
+    }
+    (void)dirty_rows;
 }
 
 static FbDev g_fbdev;

@@ -8,6 +8,8 @@
 #include <net/if.h>
 #include <netinet/in.h>
 #include <stdio.h>
+#include <signal.h>
+#include <dirent.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -114,11 +116,16 @@ int sys_write_int_file(const char *path, int val)
     return rc > 0 ? 0 : -1;
 }
 
+static int job_note_reaped(pid_t pid, int st);
 void sys_reap(void)
 {
     if (g_sim) return;
     int st;
-    while (waitpid(-1, &st, WNOHANG) > 0) { }
+    for (;;) {
+        pid_t p = waitpid(-1, &st, WNOHANG);
+        if (p <= 0) break;
+        job_note_reaped(p, st);
+    }
 }
 
 static long long mono_ms(void)
@@ -246,6 +253,8 @@ static int priv_ok(char *const argv[])
 
 /* ---------------- config ---------------- */
 int cfg_lang = 0;
+char cfg_ssh_key[256] = "";
+static char sim_tz[48] = "Asia/Shanghai";
 /* Single source of truth: font file, labels, tested default scale and
  * persistent config id.  Adding a font requires a FONT_PROFILE(...) entry
  * with its recommended default UI scale in percent (5-step, 100..300) and a
@@ -326,7 +335,7 @@ void cfg_load(void)
         }
         else if (strcmp(k, "theme") == 0) cfg_theme = atoi(v) ? 1 : 0;
         else if (strcmp(k, "icon_style") == 0) { int ic = atoi(v); if (ic >= 0 && ic <= 2) cfg_icon_style = ic; }
-        else if (strcmp(k, "scale") == 0) { int sc = atoi(v); if (sc >= 100 && sc <= 300) cfg_scale = (sc / 5) * 5; }
+        else if (strcmp(k, "scale") == 0) { int sc = atoi(v); if (sc >= 100 && sc <= 300) cfg_scale = sc; }
         else if (strcmp(k, "dark_time") == 0) { int d = atoi(v); if (d >= 0 && d <= 6) cfg_dark_time = d; }
         else if (strcmp(k, "external_kb") == 0) cfg_external_kb = atoi(v) ? 1 : 0;
         else if (strcmp(k, "eth") == 0) cfg_eth_on = atoi(v) ? 1 : 0;
@@ -337,6 +346,7 @@ void cfg_load(void)
         else if (strcmp(k, "ssh_host") == 0) snprintf(cfg_ssh_host, sizeof(cfg_ssh_host), "%.127s", v);
         else if (strcmp(k, "ssh_port") == 0) snprintf(cfg_ssh_port, sizeof(cfg_ssh_port), "%.15s", v);
         else if (strcmp(k, "ssh_user") == 0) snprintf(cfg_ssh_user, sizeof(cfg_ssh_user), "%.127s", v);
+        else if (strcmp(k, "ssh_key") == 0) snprintf(cfg_ssh_key, sizeof(cfg_ssh_key), "%.255s", v);
         else if (strcmp(k, "snake_hi") == 0) { int x = atoi(v); if (x >= 0 && x < 1000000) cfg_snake_hi = x; }
         else if (strcmp(k, "tank_hi") == 0) { int x = atoi(v); if (x >= 0 && x < 1000000) cfg_tank_hi = x; }
         else if (strcmp(k, "bar_order") == 0) {
@@ -428,8 +438,8 @@ void cfg_save(void)
     for (int i = 0; i < CFG_BAR_MAX; i++) fprintf(f, "%s%d", i ? "," : "", cfg_bar_order[i]);
     fprintf(f, "\nbar_on=");
     for (int i = 0; i < CFG_BAR_MAX; i++) fprintf(f, "%s%d", i ? "," : "", cfg_bar_on[i] ? 1 : 0);
-    fprintf(f, "\nbrand=%s\nssh_host=%s\nssh_port=%s\nssh_user=%s\nsnake_hi=%d\ntank_hi=%d\n",
-            cfg_brand, cfg_ssh_host, cfg_ssh_port, cfg_ssh_user, cfg_snake_hi, cfg_tank_hi);
+    fprintf(f, "\nbrand=%s\nssh_host=%s\nssh_port=%s\nssh_user=%s\nssh_key=%s\nsnake_hi=%d\ntank_hi=%d\n",
+            cfg_brand, cfg_ssh_host, cfg_ssh_port, cfg_ssh_user, cfg_ssh_key, cfg_snake_hi, cfg_tank_hi);
     fclose(f);
 }
 
@@ -1084,7 +1094,7 @@ BatteryInfo sys_battery(void)
     memset(&b, 0, sizeof(b));
     if (g_sim) {
         b.present = 1; b.pct = 8; b.charging = 1; b.voltage_mv = 3669; b.current_ma = 607; b.temp_c10 = 320;
-        b.remain_mah = 140; b.full_mah = 1685;
+        b.remain_mah = 140; b.full_mah = 1685; b.design_mah = 2000; b.health_pct = 84; b.power_mw = (b.voltage_mv * b.current_ma) / 1000;
         return b;
     }
     char dir[256] = "/sys/class/power_supply/bq27220-0";
@@ -1118,6 +1128,14 @@ BatteryInfo sys_battery(void)
     snprintf(path, sizeof(path), "%s/charge_full", dir);
     int cf = sys_read_int_file(path, 0);
     b.full_mah = cf > 100000 ? cf / 1000 : (cf > 0 ? cf : 0);
+    snprintf(path, sizeof(path), "%s/charge_full_design", dir);
+    int df = sys_read_int_file(path, 0);
+    b.design_mah = df > 100000 ? df / 1000 : (df > 0 ? df : 0);
+    if (b.full_mah > 0 && b.design_mah > 0) {
+        b.health_pct = (b.full_mah * 100 + b.design_mah / 2) / b.design_mah;
+        if (b.health_pct > 150) b.health_pct = 150;
+    }
+    b.power_mw = (b.voltage_mv * b.current_ma) / 1000;
     char st[32] = "";
     snprintf(path, sizeof(path), "%s/status", dir);
     sys_read_file(path, st, sizeof(st));
@@ -1174,7 +1192,7 @@ int sys_set_time(int year, int mon, int day, int hour, int min)
 int sys_timezone(char *out, size_t n)
 {
     if (n) out[0] = 0;
-    if (g_sim) { if (n) snprintf(out, n, "Asia/Shanghai"); return 0; }
+    if (g_sim) { if (n) snprintf(out, n, "%s", sim_tz); return 0; }
     char *args[] = { "timedatectl", "show", "-p", "Timezone", "--value", NULL };
     int ec = -1;
     if (run_cmd(args, out, n, &ec) == 0 && ec == 0 && n) {
@@ -1443,4 +1461,342 @@ int sys_launch(const char *cmd)
     if (WIFEXITED(st)) return WEXITSTATUS(st);
     if (WIFSIGNALED(st)) return 128 + WTERMSIG(st);
     return -1;
+}
+
+/* ---------------- async command jobs ---------------- */
+#define SYS_ASYNC_MAX 4
+typedef struct {
+    int used;
+    pid_t pid;
+    int fd;
+    int reaped;
+    int status;
+    int timeout_ms;
+    long long deadline;
+    char out[768];
+    size_t len;
+} SysJob;
+static SysJob g_jobs[SYS_ASYNC_MAX];
+
+static int job_reap_poll(SysJob *j, int block)
+{
+    if (!j || !j->used) return 0;
+    if (!j->reaped) {
+        int st = 0;
+        pid_t w = waitpid(j->pid, &st, block ? 0 : WNOHANG);
+        if (w == j->pid) { j->reaped = 1; j->status = st; }
+        else if (w < 0 && errno != EINTR) { j->reaped = 1; j->status = 1 << 8; }
+    }
+    return j->reaped;
+}
+
+static void job_drain(SysJob *j)
+{
+    if (!j || j->fd < 0) return;
+    for (;;) {
+        ssize_t n = read(j->fd, j->out + j->len, sizeof(j->out) - 1 - j->len);
+        if (n > 0) { j->len += (size_t)n; j->out[j->len] = 0; continue; }
+        if (n == 0) { close(j->fd); j->fd = -1; break; }
+        if (errno == EINTR) continue;
+        break; /* EAGAIN or error */
+    }
+}
+
+int sys_async_start(char *const argv[], int timeout_ms)
+{
+    if (!argv || !argv[0]) return -1;
+    if (g_sim) return -1;
+    if (timeout_ms <= 0) timeout_ms = 8000;
+    int slot = -1;
+    for (int i = 0; i < SYS_ASYNC_MAX; i++) if (!g_jobs[i].used) { slot = i; break; }
+    if (slot < 0) return -1;
+    int pfd[2];
+    if (pipe(pfd) != 0) return -1;
+    pid_t pid = fork();
+    if (pid < 0) { close(pfd[0]); close(pfd[1]); return -1; }
+    if (pid == 0) {
+        setpgid(0, 0);
+        close(pfd[0]);
+        dup2(pfd[1], STDOUT_FILENO);
+        close(pfd[1]);
+        int dn = open("/dev/null", O_RDWR);
+        if (dn >= 0) { dup2(dn, STDIN_FILENO); dup2(dn, STDERR_FILENO); if (dn > 2) close(dn); }
+        setenv("LC_ALL", "C", 1);
+        execvp(argv[0], argv);
+        _exit(127);
+    }
+    close(pfd[1]);
+    int fl = fcntl(pfd[0], F_GETFL, 0);
+    if (fl >= 0) fcntl(pfd[0], F_SETFL, fl | O_NONBLOCK);
+    SysJob *j = &g_jobs[slot];
+    memset(j, 0, sizeof(*j));
+    j->used = 1; j->pid = pid; j->fd = pfd[0]; j->timeout_ms = timeout_ms;
+    j->deadline = mono_ms() + timeout_ms;
+    return slot + 1;
+}
+
+int sys_async_poll(int id, int *rc, char *out, size_t cap)
+{
+    int slot = id - 1;
+    if (slot < 0 || slot >= SYS_ASYNC_MAX || !g_jobs[slot].used) {
+        if (rc) *rc = 0;
+        if (out && cap) out[0] = 0;
+        return 1;
+    }
+    SysJob *j = &g_jobs[slot];
+    job_drain(j);
+    int done = job_reap_poll(j, 0);
+    if (!done && mono_ms() >= j->deadline) {
+        kill(-j->pid, SIGKILL);
+        kill(j->pid, SIGKILL);
+        job_reap_poll(j, 1);
+        job_drain(j);
+        j->status = 124 << 8;
+        done = 1;
+    }
+    if (!done) return 0;
+    job_drain(j);
+    int code = 1;
+    if (WIFEXITED(j->status)) code = WEXITSTATUS(j->status);
+    else if (WIFSIGNALED(j->status)) code = 128 + WTERMSIG(j->status);
+    if (rc) *rc = code;
+    if (out && cap) {
+        size_t n = j->len < cap - 1 ? j->len : cap - 1;
+        memcpy(out, j->out, n);
+        out[n] = 0;
+    }
+    if (j->fd >= 0) close(j->fd);
+    j->used = 0;
+    return 1;
+}
+
+void sys_async_cancel(int id)
+{
+    int slot = id - 1;
+    if (slot < 0 || slot >= SYS_ASYNC_MAX || !g_jobs[slot].used) return;
+    SysJob *j = &g_jobs[slot];
+    kill(-j->pid, SIGTERM);
+    kill(j->pid, SIGKILL);
+    job_reap_poll(j, 1);
+    if (j->fd >= 0) close(j->fd);
+    j->used = 0;
+}
+
+/* let sys_reap() notice async children without stealing their exit status */
+static int job_note_reaped(pid_t pid, int st)
+{
+    for (int i = 0; i < SYS_ASYNC_MAX; i++) {
+        if (g_jobs[i].used && !g_jobs[i].reaped && g_jobs[i].pid == pid) {
+            g_jobs[i].reaped = 1;
+            g_jobs[i].status = st;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* ---------------- battery details / timezone ---------------- */
+int sys_timezone_set(const char *tz)
+{
+    if (!tz || !*tz) return -1;
+    if (g_sim) { snprintf(sim_tz, sizeof(sim_tz), "%.47s", tz); return 0; }
+    char *args[] = { "timedatectl", "set-timezone", (char *)tz, NULL };
+    if (cmd_ok(args) == 0) return 0;
+    char *pargs[] = { "timezone", (char *)tz, NULL };
+    return priv_ok(pargs);
+}
+
+/* ---------------- storage / USB ---------------- */
+int sys_storage_list(char lines[][96], int max)
+{
+    if (!lines || max <= 0) return 0;
+    int n = 0;
+    if (g_sim) {
+        snprintf(lines[n++], 96, "root  ext4  1.1/5.8 GB  可用 4.7 GB  挂载 /");
+        snprintf(lines[n++], 96, "p6    ext4  0.04/0.06 GB  挂载 /var");
+        snprintf(lines[n++], 96, "USB   exFAT 2.3/29.7 GB  挂载 /media/usb0");
+        return n;
+    }
+    char out[2048];
+    int ec = -1;
+    char *args[] = { "df", "-hT", NULL };
+    if (run_cmd_timeout(args, out, sizeof(out), &ec, 2000) == 0 && ec == 0) {
+        char *save = NULL;
+        int first = 1;
+        for (char *l = strtok_r(out, "\n", &save); l && n < max; l = strtok_r(NULL, "\n", &save)) {
+            if (first) { first = 0; continue; }
+            if (strstr(l, "tmpfs") || strstr(l, "devtmpfs") || strstr(l, "squashfs")) continue;
+            char fs[32], type[24], size[24], used[24], avail[24], mnt[96];
+            if (sscanf(l, "%31s %23s %23s %23s %23s %95s", fs, type, size, used, avail, mnt) == 6)
+                snprintf(lines[n++], 96, "%.10s [%s] %s/%s 余%s %s", strrchr(fs, '/') ? strrchr(fs, '/') + 1 : fs,
+                         type, used, size, avail, mnt);
+        }
+    }
+    if (n == 0) snprintf(lines[n++], 96, "root  storage info unavailable");
+    return n;
+}
+
+int sys_usb_list(char lines[][96], int max)
+{
+    if (!lines || max <= 0) return 0;
+    int n = 0;
+    if (g_sim) {
+        snprintf(lines[n++], 96, "sda1  exFAT  29.7 GB  USB  U盘");
+        return n;
+    }
+    DIR *d = opendir("/sys/block");
+    if (!d) return 0;
+    struct dirent *de;
+    while ((de = readdir(d)) && n < max) {
+        if (strncmp(de->d_name, "sd", 2) != 0) continue;
+        char path[256], buf[64] = "";
+        snprintf(path, sizeof(path), "/sys/block/%s/size", de->d_name);
+        int sectors = sys_read_int_file(path, 0);
+        double gb = (double)sectors * 512.0 / (1024.0 * 1024.0 * 1024.0);
+        snprintf(path, sizeof(path), "/sys/block/%s/vendor", de->d_name);
+        sys_read_file(path, buf, sizeof(buf));
+        for (char *p = buf; *p; p++) if (*p == '\n' || *p == '\r') *p = 0;
+        snprintf(lines[n++], 96, "%s %.1f GB %s", de->d_name, gb, buf);
+    }
+    closedir(d);
+    /* add mounted partitions from /proc/mounts */
+    char mb[4096];
+    if (sys_read_file("/proc/mounts", mb, sizeof(mb)) > 0) {
+        char *save = NULL;
+        for (char *l = strtok_r(mb, "\n", &save); l && n < max; l = strtok_r(NULL, "\n", &save)) {
+            if (strncmp(l, "/dev/sd", 7) != 0) continue;
+            char dev[64], mnt[128];
+            if (sscanf(l, "%63s %127s", dev, mnt) == 2)
+                snprintf(lines[n++], 96, "%s -> %s", dev, mnt);
+        }
+    }
+    return n;
+}
+
+int sys_storage_cleanup(int mode)
+{
+    if (g_sim) return 0;
+    if (mode == 0 || mode == 2) {
+        char *args[] = { "clean-logs", NULL };
+        if (priv_ok(args) != 0) {
+            char *jargs[] = { "journalctl", "--vacuum-size=2M", NULL };
+            run_cmd_timeout(jargs, NULL, 0, NULL, 3000);
+        }
+    }
+    if (mode == 1 || mode == 2) {
+        char *args[] = { "sh", "-c", "rm -rf \"$HOME/.cache/zero-launcher\" \"$HOME/.cache/thumbnails\" /tmp/zero-launcher.log.1", NULL };
+        run_cmd_timeout(args, NULL, 0, NULL, 3000);
+    }
+    return 0;
+}
+
+int sys_usb_unmount_all(void)
+{
+    if (g_sim) return 0;
+    char *args[] = { "umount-usb", NULL };
+    if (priv_ok(args) == 0) return 0;
+    char mb[4096];
+    if (sys_read_file("/proc/mounts", mb, sizeof(mb)) > 0) {
+        char *save = NULL;
+        for (char *l = strtok_r(mb, "\n", &save); l; l = strtok_r(NULL, "\n", &save)) {
+            if (strncmp(l, "/dev/sd", 7) != 0) continue;
+            char dev[64], mnt[128];
+            if (sscanf(l, "%63s %127s", dev, mnt) == 2) {
+                char *uargs[] = { "umount", mnt, NULL };
+                cmd_ok_timeout(uargs, 3000);
+            }
+        }
+    }
+    return 0;
+}
+
+/* ---------------- diagnostics / app management ---------------- */
+int sys_boot_time(char *out, size_t n)
+{
+    if (!out || !n) return -1;
+    out[0] = 0;
+    if (g_sim) { snprintf(out, n, "kernel 1.20s, userspace 4.50s, total 5.70s"); return 0; }
+    char buf[512];
+    int ec = -1;
+    char *args[] = { "systemd-analyze", NULL };
+    if (run_cmd_timeout(args, buf, sizeof(buf), &ec, 1200) == 0 && ec == 0) {
+        char *nl = strchr(buf, '\n'); if (nl) *nl = 0;
+        snprintf(out, n, "%.*s", (int)n - 1, buf);
+        return 0;
+    }
+    double up = 0;
+    if (sys_read_file("/proc/uptime", buf, sizeof(buf)) > 0) up = atof(buf);
+    snprintf(out, n, "uptime %.1f s", up);
+    return 0;
+}
+
+int sys_diag_export(char *path, size_t pn, const char *extra)
+{
+    char defpath[512];
+    if (!path || !pn || !path[0]) {
+        snprintf(defpath, sizeof(defpath), "%s/zero-diag-%ld.txt", sys_home(), (long)time(NULL));
+        if (path && pn) snprintf(path, pn, "%s", defpath);
+    }
+    char body[8192];
+    int off = 0;
+    time_t t = time(NULL);
+    struct tm tm;
+    localtime_r(&t, &tm);
+    off += snprintf(body + off, sizeof(body) - (size_t)off, "Cardputer Zero Launcher diagnostics\n");
+    off += snprintf(body + off, sizeof(body) - (size_t)off, "time=%04d-%02d-%02d %02d:%02d:%02d\n",
+                    tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
+    char boot[256];
+    sys_boot_time(boot, sizeof(boot));
+    off += snprintf(body + off, sizeof(body) - (size_t)off, "boot=%s\n", boot);
+    char tz[64] = "";
+    sys_timezone(tz, sizeof(tz));
+    off += snprintf(body + off, sizeof(body) - (size_t)off, "timezone=%s ntp=%d tz_synced=%d\n", tz, sys_ntp_get(), sys_clock_synced());
+    BatteryInfo b = sys_battery();
+    off += snprintf(body + off, sizeof(body) - (size_t)off, "battery=%d%% %dmV %dmA %d.%dC health=%d%%\n",
+                    b.pct, b.voltage_mv, b.current_ma, b.temp_c10 / 10, abs(b.temp_c10 % 10), b.health_pct);
+    AboutInfo ai;
+    sys_about_info(&ai);
+    off += snprintf(body + off, sizeof(body) - (size_t)off, "host=%s ip=%s kernel=%s\n", ai.hostname, sys_ip_address(), ai.release);
+    if (extra && *extra) off += snprintf(body + off, sizeof(body) - (size_t)off, "extra=%s\n", extra);
+    off += snprintf(body + off, sizeof(body) - (size_t)off, "config=%s scale=%d font=%d theme=%d\n",
+                    g_cfg_path, cfg_scale, cfg_font, cfg_theme);
+    off += snprintf(body + off, sizeof(body) - (size_t)off, "-- recent log --\n");
+    char logbuf[2048] = "";
+    if (!g_sim) sys_read_file("/tmp/zero-launcher.log", logbuf, sizeof(logbuf));
+    int ln = (int)strlen(logbuf);
+    if (ln > 1200) memmove(logbuf, logbuf + ln - 1200, 1201);
+    snprintf(body + off, sizeof(body) - (size_t)off, "%s\n", logbuf);
+    return sys_write_file(path, body);
+}
+
+int sys_bt_parse_output(const char *out, BtDev *devs, int max, int paired_only)
+{
+    if (!out || !devs || max <= 0) return 0;
+    int n = 0;
+    char copy[8192];
+    snprintf(copy, sizeof(copy), "%s", out);
+    parse_bt_lines(copy, devs, &n, max, paired_only);
+    return n;
+}
+
+int sys_app_uninstall(const char *desktop_file)
+{
+    if (!desktop_file || !*desktop_file) return -1;
+    if (g_sim) return 0;
+    /* only allow paths inside standard application directories */
+    if (!strstr(desktop_file, "/applications/")) return -1;
+    if (unlink(desktop_file) == 0) return 0;
+    char *args[] = { "app-remove", (char *)desktop_file, NULL };
+    return priv_ok(args);
+}
+
+int sys_ssh_known_hosts_clear(void)
+{
+    if (g_sim) return 0;
+    char p[512];
+    snprintf(p, sizeof(p), "%s/.ssh/known_hosts", sys_home());
+    unlink(p);
+    snprintf(p, sizeof(p), "%s/.ssh/known_hosts.old", sys_home());
+    unlink(p);
+    return 0;
 }

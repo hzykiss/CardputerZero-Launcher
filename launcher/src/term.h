@@ -69,5 +69,7 @@ void term_feed(Terminal *t, const char *s, size_t n);
 void term_demo(Terminal *t, int python_mode);
 void term_scroll_back(Terminal *t, int pages);
 void term_scroll_reset(Terminal *t);
+int  term_snapshot(const Terminal *t, char *out, size_t cap);
+int  term_search(Terminal *t, const char *needle, int dir);
 
 #endif

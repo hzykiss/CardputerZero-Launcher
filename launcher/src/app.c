@@ -25,6 +25,7 @@ typedef struct {
     char exec[320];
     char icon_path[512];
     char file[64];
+    char path[512];
     int order;
     int is_settings;
     int term_mode; /* 0 external, 1 CLI, 2 Python, 3 SSH, 4 IP Panel, 5 Snake, 6 Tank */
@@ -70,9 +71,9 @@ enum {
     IT_ETH_EN, IT_ETH_INFO,
     IT_BT_POWER, IT_BT_ALIAS, IT_BT_DISC, IT_BT_NAMED, IT_BT_PAIRED, IT_BT_SCAN,
     IT_KB_EXT, IT_EXT5V, IT_GROVE5V, IT_BAT_INFO,
-    IT_TIME_INFO, IT_NTP, IT_TIME_MANUAL,
+    IT_TIME_INFO, IT_NTP, IT_TIME_MANUAL, IT_TIME_TZ,
     IT_ADB, IT_ADB_GUIDE, IT_USER_INFO,
-    IT_DEVICE, IT_LANG, IT_STORAGE, IT_ABOUT, IT_REBOOT, IT_SHUTDOWN,
+    IT_DEVICE, IT_LANG, IT_STORAGE, IT_STORAGE_MGR, IT_DIAG, IT_ABOUT, IT_REBOOT, IT_SHUTDOWN,
     IT_BRAND, IT_TAB_TOPBAR, IT_SWITCH_OFFICIAL
 };
 
@@ -135,11 +136,14 @@ static const ItemDef items_time[] = {
     { IT_TIME_INFO,   T_ACTION, "日期与时间",   "Date & Time Info" },
     { IT_NTP,         T_TOGGLE, "网络时间",     "Network Time"     },
     { IT_TIME_MANUAL, T_ACTION, "手动设置时间", "Set Manually"     },
+    { IT_TIME_TZ,     T_CHOICE, "时区",         "Time Zone"        },
 };
 static const ItemDef items_sys[] = {
     { IT_DEVICE,   T_ACTION, "设备信息",     "Device Info"     },
     { IT_LANG,     T_CHOICE, "语言",         "Language"        },
     { IT_STORAGE,  T_ACTION, "存储空间",     "Storage"         },
+    { IT_STORAGE_MGR, T_ACTION, "存储与 USB 管理", "Storage & USB" },
+    { IT_DIAG,     T_ACTION, "导出诊断信息", "Export Diagnostics" },
     { IT_ABOUT,    T_ACTION, "关于与许可",   "About & Licenses" },
     { IT_REBOOT,   T_ACTION, "重启",         "Reboot"          },
     { IT_SHUTDOWN, T_ACTION, "关机",         "Shutdown"        },
@@ -170,11 +174,11 @@ static const CatItems g_cat_items[CAT_COUNT] = {
 enum {
     PAGE_HOME = 0, PAGE_CATS, PAGE_ITEMS, PAGE_CHOICE, PAGE_TEXT,
     PAGE_INFO, PAGE_WIFI, PAGE_BT, PAGE_TIMESET, PAGE_CONFIRM, PAGE_TERM,
-    PAGE_SSH, PAGE_IPINFO, PAGE_SNAKE, PAGE_TANK
+    PAGE_SSH, PAGE_IPINFO, PAGE_STORAGE, PAGE_SNAKE, PAGE_TANK
 };
-enum { INFO_BATTERY = 1, INFO_ETH, INFO_TIME, INFO_STORAGE, INFO_ABOUT, INFO_DEVICE, INFO_USER, INFO_ADB };
+enum { INFO_BATTERY = 1, INFO_ETH, INFO_TIME, INFO_STORAGE, INFO_ABOUT, INFO_DEVICE, INFO_USER, INFO_ADB, INFO_APP, INFO_DIAG };
 enum { TXT_BT_ALIAS = 1, TXT_WIFI_PASS, TXT_HIDDEN_SSID, TXT_HIDDEN_PASS, TXT_BRAND };
-enum { CA_REBOOT = 1, CA_SHUTDOWN, CA_TIME, CA_WIFI_FORGET, CA_BT_REMOVE };
+enum { CA_REBOOT = 1, CA_SHUTDOWN, CA_TIME, CA_WIFI_FORGET, CA_BT_REMOVE, CA_APP_UNINSTALL, CA_STORAGE_LOGS, CA_STORAGE_CACHE, CA_USB_UNMOUNT };
 
 typedef struct {
     int kind;
@@ -258,12 +262,16 @@ static int g_bar_edit_open = 0;
 static int g_bar_edit_sel = 0;
 
 /* SSH input page */
-static char g_ssh_edit[3][128];
-static int g_ssh_cursor[3];
+static char g_ssh_edit[4][128];
+static int g_ssh_cursor[4];
 static int g_ssh_field = 0;
 static int g_ssh_help = 0;
 static char g_ssh_status[128];
 static int g_ssh_status_err = 0;
+#define SSH_PROFILES 4
+static char g_ssh_prof[SSH_PROFILES][4][128];
+static int g_ssh_prof_n = 0;
+static int g_ssh_prof_cur = 0;
 
 /* IP panel */
 static NetIface g_ip_if[16];
@@ -300,8 +308,11 @@ static TankGame g_tank;
 static const char *brand_name(void);
 static int text_input_limit(void);
 static int g_text_kind = 0;
-static char g_text_buf[80];
+static char g_text_buf[128];
 static int g_text_len = 0;
+static int g_text_cursor = 0;
+static int g_text_reveal = 0;
+static char g_clip[128];
 static char g_text_title[80];
 static char g_text_label[80];
 static char g_text_hint[128];
@@ -319,6 +330,9 @@ static int g_wsaved_n = 0, g_wsaved_sel = 0, g_wsaved_top = 0;
 static int g_wifi_tab = 0; /* 0 = scan, 1 = saved */
 static char g_confirm_id[96];
 static char g_confirm_name[64];
+static char g_confirm_path[512];
+static void open_info(int kind, long long now);
+static void open_confirm(int action);
 
 /* bt page */
 static BtDev g_bt[24];
@@ -328,6 +342,18 @@ static int g_bt_connected_idx = -1;
 /* time set */
 static int g_ts_field = 0;
 static int g_ts_vals[5];
+static char g_storage_lines[16][96];
+static int g_storage_n = 0;
+static int g_storage_sel = 0;
+static char g_diag_path[256];
+static char g_tz_cur[48];
+/* single in-flight async command */
+enum { AJ_NONE = 0, AJ_WIFI_CONNECT, AJ_TIME_SET, AJ_BT_SCAN, AJ_BT_CONNECT, AJ_BT_DISCONNECT };
+static int g_aj_id = 0, g_aj_kind = 0, g_aj_idx = -1, g_aj_mode = 0;
+static char g_aj_arg[160];
+static char g_aj_pass[128];
+static char g_term_search[64];
+static int g_term_search_n = 0, g_term_search_on = 0, g_term_search_last_dir = 1;
 static AdbInfo g_adb;
 
 /* embedded terminal (CLI / Python) */
@@ -693,6 +719,7 @@ static int parse_desktop(const char *path, const char *fname, AppEntry *out)
     if (sys_read_file(path, buf, sizeof(buf)) < 0) return -1;
     memset(out, 0, sizeof(*out));
     snprintf(out->file, sizeof(out->file), "%s", fname);
+    snprintf(out->path, sizeof(out->path), "%s", path);
     int nodisplay = 0;
     char *save = NULL;
     for (char *line = strtok_r(buf, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
@@ -1240,11 +1267,16 @@ static int start_move_mode(int app_idx, long long now)
     return 1;
 }
 
-static int app_menu_count(void) { return 3; }
+static int app_menu_count(void) { return 5; }
 
 static int app_menu_enabled(int i)
 {
     if (i == 2) return g_app_menu_app >= 0 && car_index_of(g_app_menu_app) >= 0;
+    if (i == 4) {
+        if (g_app_menu_app < 0 || g_app_menu_app >= g_app_n) return 0;
+        AppEntry *a = &g_apps[g_app_menu_app];
+        return !a->is_settings && a->term_mode == 0 && a->path[0] != 0;
+    }
     return 1;
 }
 
@@ -1257,6 +1289,8 @@ static const char *app_menu_label(int i)
     case 1: return in_car ? L("移出滑动窗口", "Remove from Carousel")
                           : L("加入滑动窗口", "Add to Carousel");
     case 2: return L("移动位置", "Move Position");
+    case 3: return L("应用详情", "App Details");
+    case 4: return L("卸载应用", "Uninstall App");
     default: return "";
     }
 }
@@ -1292,6 +1326,23 @@ static void app_menu_perform(int i, long long now)
         start_move_mode(ai, now);
         audio_play(SND_SELECT);
         break;
+    case 3:
+        g_app_menu_open = 0;
+        open_info(INFO_APP, now);
+        break;
+    case 4: {
+        AppEntry *a = &g_apps[ai];
+        if (a->is_settings || a->term_mode || !a->path[0]) {
+            audio_play(SND_BLOCKED);
+            toast_set(now, "%s", L("内置应用不能卸载", "Built-in app cannot be uninstalled"));
+            break;
+        }
+        snprintf(g_confirm_path, sizeof(g_confirm_path), "%s", a->path);
+        snprintf(g_confirm_name, sizeof(g_confirm_name), "%s", cfg_lang ? a->name : (a->name_zh[0] ? a->name_zh : a->name));
+        g_app_menu_open = 0;
+        open_confirm(CA_APP_UNINSTALL);
+        break;
+    }
     }
 }
 
@@ -2469,6 +2520,8 @@ static void item_toggle_set(int id, int on, long long now)
     }
 }
 
+static const char *g_tz_list[] = { "Asia/Shanghai", "UTC", "Asia/Tokyo", "Asia/Singapore", "Europe/London", "Europe/Berlin", "America/New_York", "Australia/Sydney" };
+#define TZ_COUNT ((int)(sizeof(g_tz_list) / sizeof(g_tz_list[0])))
 static int item_choice_cur(int id)
 {
     switch (id) {
@@ -2477,6 +2530,11 @@ static int item_choice_cur(int id)
     case IT_LANG: return cfg_lang;
     case IT_THEME: return cfg_theme;
     case IT_ICONSTYLE: return cfg_icon_style;
+    case IT_TIME_TZ: {
+        sys_timezone(g_s.tz, sizeof(g_s.tz));
+        for (int i = 0; i < TZ_COUNT; i++) if (strcmp(g_tz_list[i], g_s.tz) == 0) return i;
+        return 0;
+    }
     }
     return 0;
 }
@@ -2486,6 +2544,7 @@ static int item_choice_count(int id)
     if (id == IT_FONT) return g_font_profile_count;
     if (id == IT_THEME) return 2;
     if (id == IT_ICONSTYLE) return 3;
+    if (id == IT_TIME_TZ) return TZ_COUNT;
     return 7;
 }
 static const char *item_choice_label(int id, int idx, int shortform)
@@ -2497,6 +2556,7 @@ static const char *item_choice_label(int id, int idx, int shortform)
         if (idx < 0 || idx > 1) idx = 0;
         return cfg_lang ? en[idx] : zh[idx];
     }
+    if (id == IT_TIME_TZ) return (idx >= 0 && idx < TZ_COUNT) ? g_tz_list[idx] : "UTC";
     if (id == IT_ICONSTYLE) {
         static const char *zh[] = { "原版彩色", "单色线稿", "主题强调色" };
         static const char *en[] = { "Original Color", "Mono", "Accent" };
@@ -2507,6 +2567,13 @@ static const char *item_choice_label(int id, int idx, int shortform)
 }
 static void item_choice_set(int id, int idx, long long now)
 {
+    if (id == IT_TIME_TZ) {
+        if (idx < 0 || idx >= TZ_COUNT) idx = 0;
+        int rc = sys_timezone_set(g_tz_list[idx]);
+        if (rc == 0) { snprintf(g_s.tz, sizeof(g_s.tz), "%s", g_tz_list[idx]); toast_set(now, L("时区已设为 %s", "Time zone: %s"), g_tz_list[idx]); }
+        else toast_set(now, "%s", L("设置时区失败", "Failed to set time zone"));
+        return;
+    }
     if (id == IT_DARKTIME) {
         cfg_dark_time = clampi(idx, 0, 6);
         cfg_save();
@@ -2559,6 +2626,9 @@ static void build_info(int kind)
             info_add("Current: %d mA", b.current_ma);
             info_add("Temperature: %.1f C", b.temp_c10 / 10.0);
             info_add("Status: %s", st);
+            info_add("Design capacity: %d mAh", b.design_mah);
+            info_add("Health: %d%%", b.health_pct);
+            info_add("Power: %d mW", b.power_mw);
             info_add("Gauge: BQ27220");
             info_add("Battery: 3.7 V Li-ion (Zero)");
         } else {
@@ -2569,6 +2639,9 @@ static void build_info(int kind)
             info_add("电流: %d mA", b.current_ma);
             info_add("温度: %.1f °C", b.temp_c10 / 10.0);
             info_add("状态: %s", st);
+            info_add("设计容量: %d mAh", b.design_mah);
+            info_add("电池健康: %d%%", b.health_pct);
+            info_add("实时功率: %d mW", b.power_mw);
             info_add("电量计: BQ27220");
             info_add("电池: 3.7V 锂离子电池");
         }
@@ -2668,6 +2741,35 @@ static void build_info(int kind)
                 info_add("提示: 开启 ADB 后设备会重启。");
             }
         }
+    } else if (kind == INFO_APP) {
+        if (g_app_menu_app >= 0 && g_app_menu_app < g_app_n) {
+            AppEntry *a = &g_apps[g_app_menu_app];
+            info_add("%s: %s", L("名称", "Name"), cfg_lang ? a->name : (a->name_zh[0] ? a->name_zh : a->name));
+            info_add("%s: %s", L("标识", "Desktop"), a->file);
+            info_add("%s: %s", L("启动命令", "Exec"), a->exec);
+            info_add("%s: %s", L("类型", "Type"),
+                     a->term_mode ? L("内置终端应用", "Built-in terminal app")
+                                  : (a->is_settings ? L("系统设置", "Settings") : L("外部应用", "External app")));
+            int in_car = car_index_of(g_app_menu_app) >= 0;
+            info_add("%s: %s", L("滑动窗口", "Carousel"), in_car ? L("是", "Yes") : L("否", "No"));
+            info_add("%s: %s", L("可卸载", "Removable"),
+                     (a->is_settings || a->term_mode) ? L("否（内置）", "No (built-in)") : L("是", "Yes"));
+        } else {
+            info_add("%s", L("未选择应用", "No app selected"));
+        }
+    } else if (kind == INFO_DIAG) {
+        info_add("%s", L("诊断信息已导出", "Diagnostics exported"));
+        if (g_diag_path[0]) info_add("%s", g_diag_path);
+        char boot[256];
+        sys_boot_time(boot, sizeof(boot));
+        char *nl = strchr(boot, '\n');
+        if (nl) *nl = 0;
+        if (boot[0]) info_add("%s", boot);
+        info_add("%s: %s", L("时区", "Time zone"), g_s.tz[0] ? g_s.tz : "UTC");
+        info_add("%s: %d%% (%d mAh)", L("电池", "Battery"), g_s.bat.pct, g_s.bat.remain_mah);
+        info_add("%s: %d%%", L("电池健康", "Battery health"), g_s.bat.health_pct);
+        info_add("%s", L("文件含启动时间/电量/配置/最近日志", "Includes boot, battery, config, recent log"));
+        info_add("%s", L("可用 U 盘/SSH/scp 从设备取回", "Copy off with USB storage or scp"));
     } else if (kind == INFO_DEVICE) {
         /* rendered by render_device_info() */
     } else if (kind == INFO_ABOUT) {
@@ -2713,6 +2815,8 @@ static const char *info_title(int kind)
     case INFO_DEVICE: return L("设备信息", "Device");
     case INFO_USER: return L("用户信息", "User");
     case INFO_ADB: return L("ADB 指南", "ADB Guide");
+    case INFO_APP: return L("应用详情", "App Details");
+    case INFO_DIAG: return L("诊断导出", "Diagnostics");
     }
     return L("信息", "Info");
 }
@@ -2782,12 +2886,62 @@ static void open_text(int kind, const char *title, const char *label, const char
     int tlim = text_input_limit();
     snprintf(g_text_buf, sizeof(g_text_buf), "%.*s", tlim, prefill ? prefill : "");
     g_text_len = (int)strlen(g_text_buf);
+    g_text_cursor = g_text_len;
+    g_text_reveal = 0;
     g_text_blink = 1;
     g_text_blink_t = now;
     Page p;
     memset(&p, 0, sizeof(p));
     p.kind = PAGE_TEXT;
     push_page(&p);
+}
+
+static void storage_reload(void)
+{
+    g_storage_n = 0;
+    char tmp[8][96];
+    int n = sys_storage_list(tmp, 8);
+    for (int i = 0; i < n && g_storage_n < 16; i++) snprintf(g_storage_lines[g_storage_n++], 96, "%s", tmp[i]);
+    n = sys_usb_list(tmp, 8);
+    for (int i = 0; i < n && g_storage_n < 16; i++) snprintf(g_storage_lines[g_storage_n++], 96, "%s", tmp[i]);
+    if (g_storage_n == 0) snprintf(g_storage_lines[g_storage_n++], 96, "%s", L("未检测到存储设备", "No storage found"));
+    if (g_storage_sel >= g_storage_n) g_storage_sel = g_storage_n - 1;
+    if (g_storage_sel < 0) g_storage_sel = 0;
+}
+
+static void open_storage_page(long long now)
+{
+    (void)now;
+    home_overlay_reset();
+    storage_reload();
+    g_storage_sel = 0;
+    Page p;
+    memset(&p, 0, sizeof(p));
+    p.kind = PAGE_STORAGE;
+    p.sel = 0; p.top = 0;
+    push_page(&p);
+}
+
+static void open_diag(long long now)
+{
+    home_overlay_reset();
+    char boot[256];
+    sys_boot_time(boot, sizeof(boot));
+    char *nl = strchr(boot, '\n');
+    if (nl) *nl = 0;
+    char extra[512];
+    snprintf(extra, sizeof(extra), "boot: %s\n", boot);
+    g_diag_path[0] = 0;
+    int rc = sys_diag_export(g_diag_path, sizeof(g_diag_path), extra);
+    if (rc != 0) g_diag_path[0] = 0;
+    build_info(INFO_DIAG);
+    Page p;
+    memset(&p, 0, sizeof(p));
+    p.kind = PAGE_INFO;
+    p.info_kind = INFO_DIAG;
+    p.sel = 0; p.top = 0;
+    push_page(&p);
+    (void)now;
 }
 
 static void open_info(int kind, long long now)
@@ -2835,12 +2989,75 @@ static void ssh_set_status(int err, const char *zh, const char *en)
     snprintf(g_ssh_status, sizeof(g_ssh_status), "%s", cfg_lang ? en : zh);
 }
 
+static void ssh_profiles_path(char *out, size_t n)
+{
+    const char *home = getenv("HOME");
+    if (!home || !*home) home = "/root";
+    snprintf(out, n, "%s/.config/cardputer-zero/ssh_profiles.conf", home);
+}
+
+static void ssh_profiles_sync_to_cfg(void)
+{
+    if (g_ssh_prof_cur < 0 || g_ssh_prof_cur >= SSH_PROFILES) return;
+    snprintf(cfg_ssh_host, sizeof(cfg_ssh_host), "%.127s", g_ssh_prof[g_ssh_prof_cur][0]);
+    snprintf(cfg_ssh_port, sizeof(cfg_ssh_port), "%.15s", g_ssh_prof[g_ssh_prof_cur][1]);
+    snprintf(cfg_ssh_user, sizeof(cfg_ssh_user), "%.127s", g_ssh_prof[g_ssh_prof_cur][2]);
+    snprintf(cfg_ssh_key, sizeof(cfg_ssh_key), "%.255s", g_ssh_prof[g_ssh_prof_cur][3]);
+}
+
+static void ssh_profiles_save_file(void)
+{
+    char path[512];
+    ssh_profiles_path(path, sizeof(path));
+    FILE *f = fopen(path, "w");
+    if (!f) return;
+    for (int i = 0; i < g_ssh_prof_n; i++)
+        fprintf(f, "%s|%s|%s|%s\n", g_ssh_prof[i][0], g_ssh_prof[i][1], g_ssh_prof[i][2], g_ssh_prof[i][3]);
+    fclose(f);
+}
+
+static void ssh_profiles_load(void)
+{
+    memset(g_ssh_prof, 0, sizeof(g_ssh_prof));
+    g_ssh_prof_n = 0; g_ssh_prof_cur = 0;
+    char path[512];
+    ssh_profiles_path(path, sizeof(path));
+    FILE *f = fopen(path, "r");
+    if (f) {
+        char line[640];
+        while (g_ssh_prof_n < SSH_PROFILES && fgets(line, sizeof(line), f)) {
+            char *nl = strpbrk(line, "\r\n");
+            if (nl) *nl = 0;
+            if (!line[0]) continue;
+            char *parts[4] = { line, NULL, NULL, NULL };
+            for (int i = 1; i < 4; i++) {
+                char *bar = strchr(parts[i - 1], '|');
+                if (!bar) break;
+                *bar = 0; parts[i] = bar + 1;
+            }
+            for (int i = 0; i < 4; i++)
+                if (parts[i]) snprintf(g_ssh_prof[g_ssh_prof_n][i], 128, "%s", parts[i]);
+            g_ssh_prof_n++;
+        }
+        fclose(f);
+    }
+    if (g_ssh_prof_n == 0) {
+        snprintf(g_ssh_prof[0][0], 128, "%s", cfg_ssh_host[0] ? cfg_ssh_host : "192.168.1.1");
+        snprintf(g_ssh_prof[0][1], 128, "%s", cfg_ssh_port[0] ? cfg_ssh_port : "22");
+        snprintf(g_ssh_prof[0][2], 128, "%s", cfg_ssh_user[0] ? cfg_ssh_user : "pi");
+        snprintf(g_ssh_prof[0][3], 128, "%s", cfg_ssh_key);
+        g_ssh_prof_n = 1;
+    }
+}
+
 static int ssh_validate(void)
 {
     const char *host = g_ssh_edit[0], *port = g_ssh_edit[1], *user = g_ssh_edit[2];
     if (!host[0]) { ssh_set_status(1, "主机不能为空", "Host is required"); return 0; }
     if (host[0] == '-' || strpbrk(host, " \t")) { ssh_set_status(1, "主机无效", "Invalid host"); return 0; }
     if (user[0] == '-' || strpbrk(user, " \t")) { ssh_set_status(1, "用户名无效", "Invalid user"); return 0; }
+    const char *key = g_ssh_edit[3];
+    if (key[0] == '-' || strpbrk(key, " \t")) { ssh_set_status(1, "密钥路径无效", "Invalid key path"); return 0; }
     if (port[0]) {
         long v = 0;
         for (const char *q = port; *q; q++) {
@@ -2855,9 +3072,24 @@ static int ssh_validate(void)
 
 static void ssh_persist_profile(void)
 {
-    snprintf(cfg_ssh_host, sizeof(cfg_ssh_host), "%.127s", g_ssh_edit[0]);
-    snprintf(cfg_ssh_port, sizeof(cfg_ssh_port), "%.15s", g_ssh_edit[1]);
-    snprintf(cfg_ssh_user, sizeof(cfg_ssh_user), "%.127s", g_ssh_edit[2]);
+    if (g_ssh_prof_cur < 0 || g_ssh_prof_cur >= SSH_PROFILES) g_ssh_prof_cur = 0;
+    for (int i = 0; i < 4; i++)
+        snprintf(g_ssh_prof[g_ssh_prof_cur][i], 128, "%s", g_ssh_edit[i]);
+    if (g_ssh_prof_cur >= g_ssh_prof_n) g_ssh_prof_n = g_ssh_prof_cur + 1;
+    ssh_profiles_sync_to_cfg();
+    cfg_save();
+    ssh_profiles_save_file();
+}
+
+static void ssh_profile_switch(int dir)
+{
+    if (g_ssh_prof_n <= 0) return;
+    g_ssh_prof_cur = (g_ssh_prof_cur + dir + g_ssh_prof_n) % g_ssh_prof_n;
+    for (int i = 0; i < 4; i++) {
+        snprintf(g_ssh_edit[i], sizeof(g_ssh_edit[i]), "%s", g_ssh_prof[g_ssh_prof_cur][i]);
+        g_ssh_cursor[i] = (int)strlen(g_ssh_edit[i]);
+    }
+    ssh_profiles_sync_to_cfg();
     cfg_save();
 }
 
@@ -2885,7 +3117,8 @@ static void open_ssh_terminal(long long now)
             snprintf(target, sizeof(target), "%s@%s", g_ssh_edit[2], g_ssh_edit[0]);
         else
             snprintf(target, sizeof(target), "%s", g_ssh_edit[0]);
-        char *argv[12];
+        char iopt[4] = "-i";
+        char *argv[16];
         int ac = 0;
         argv[ac++] = "/usr/bin/ssh";
         argv[ac++] = opt_o;
@@ -2895,6 +3128,10 @@ static void open_ssh_terminal(long long now)
         if (g_ssh_edit[1][0] && strcmp(g_ssh_edit[1], "22") != 0) {
             argv[ac++] = portopt;
             argv[ac++] = g_ssh_edit[1];
+        }
+        if (g_ssh_edit[3][0]) {
+            argv[ac++] = iopt;
+            argv[ac++] = g_ssh_edit[3];
         }
         argv[ac++] = target;
         argv[ac] = NULL;
@@ -2938,10 +3175,12 @@ static void open_ssh_page(long long now)
 {
     (void)now;
     home_overlay_reset();
+    ssh_profiles_load();
     snprintf(g_ssh_edit[0], sizeof(g_ssh_edit[0]), "%s", cfg_ssh_host);
     snprintf(g_ssh_edit[1], sizeof(g_ssh_edit[1]), "%s", cfg_ssh_port);
     snprintf(g_ssh_edit[2], sizeof(g_ssh_edit[2]), "%s", cfg_ssh_user);
-    for (int i = 0; i < 3; i++) g_ssh_cursor[i] = (int)strlen(g_ssh_edit[i]);
+    snprintf(g_ssh_edit[3], sizeof(g_ssh_edit[3]), "%s", cfg_ssh_key);
+    for (int i = 0; i < 4; i++) g_ssh_cursor[i] = (int)strlen(g_ssh_edit[i]);
     g_ssh_field = 0;
     g_ssh_help = 0;
     g_ssh_status[0] = 0;
@@ -3296,25 +3535,84 @@ static void bt_filter_named_only(void)
     g_bt_n = w;
 }
 
+static void async_start(int kind, char *const argv[], int timeout_ms, const char *busy,
+                        int idx, const char *arg1, const char *arg2)
+{
+    if (g_aj_id) return;
+    g_aj_kind = kind; g_aj_idx = idx; g_aj_arg[0] = 0; g_aj_pass[0] = 0;
+    if (arg1) snprintf(g_aj_arg, sizeof(g_aj_arg), "%s", arg1);
+    if (arg2) snprintf(g_aj_pass, sizeof(g_aj_pass), "%s", arg2);
+    int id = sys_async_start(argv, timeout_ms);
+    if (id < 0) { g_aj_kind = AJ_NONE; toast_set(sys_now_ms(), "%s", L("无法启动任务", "Cannot start task")); return; }
+    g_aj_id = id; g_busy = busy;
+    if (sys_present_cb) sys_present_cb();
+}
+
+static void async_finish(long long now)
+{
+    if (!g_aj_id) return;
+    int rc = -1;
+    char out[8192];
+    out[0] = 0;
+    if (!sys_async_poll(g_aj_id, &rc, out, sizeof(out))) return;
+    g_aj_id = 0;
+    g_busy = NULL;
+    int kind = g_aj_kind;
+    g_aj_kind = AJ_NONE;
+    if (kind == AJ_WIFI_CONNECT) {
+        status_refresh_heavy(now, 1);
+        if (rc == 0) {
+            toast_set(now, L("已连接到 %s", "Connected to %s"), g_aj_arg);
+            wifi_reload();
+        } else {
+            toast_set(now, "%s", L("连接失败", "Connection failed"));
+        }
+    } else if (kind == AJ_BT_SCAN) {
+        g_bt_n = sys_bt_parse_output(out, g_bt, 24, g_aj_mode ? 0 : 1);
+        bt_filter_named_only();
+        g_bt_mode = g_aj_mode;
+        g_bt_sel = 0; g_bt_top = 0; g_bt_connected_idx = -1;
+        Page p;
+        memset(&p, 0, sizeof(p));
+        p.kind = PAGE_BT;
+        push_page(&p);
+    } else if (kind == AJ_BT_CONNECT) {
+        if (rc == 0) {
+            g_bt_connected_idx = g_aj_idx;
+            toast_set(now, L("已连接 %s", "Connected to %s"), g_aj_arg);
+        } else toast_set(now, "%s", L("连接失败", "Failed to connect"));
+        BtInfo bi;
+        if (sys_bt_info(&bi) == 0) g_s.bt = bi;
+    } else if (kind == AJ_BT_DISCONNECT) {
+        if (rc == 0) {
+            if (g_bt_connected_idx == g_aj_idx) g_bt_connected_idx = -1;
+            toast_set(now, L("已断开 %s", "Disconnected %s"), g_aj_arg);
+        } else toast_set(now, "%s", L("断开失败", "Failed to disconnect"));
+    }
+}
+
 static void open_bt_list(int scan, long long now)
 {
     home_overlay_reset();
-    if (scan) {
-        g_busy = L("正在扫描蓝牙设备…", "Scanning Bluetooth…");
-        if (sys_present_cb) sys_present_cb();
-        g_bt_n = sys_bt_scan(g_bt, 24, 0);
-        g_busy = NULL;
-    } else {
-        g_bt_n = sys_bt_scan(g_bt, 24, 1);
+    if (g_sim) {
+        g_bt_n = sys_bt_scan(g_bt, 24, !scan);
+        bt_filter_named_only();
+        g_bt_mode = scan ? 1 : 0;
+        g_bt_sel = 0; g_bt_top = 0; g_bt_connected_idx = -1;
+        Page p;
+        memset(&p, 0, sizeof(p));
+        p.kind = PAGE_BT;
+        push_page(&p);
+        (void)now;
+        return;
     }
-    bt_filter_named_only();
-    g_bt_mode = scan ? 1 : 0;
-    g_bt_sel = 0; g_bt_top = 0; g_bt_connected_idx = -1;
-    Page p;
-    memset(&p, 0, sizeof(p));
-    p.kind = PAGE_BT;
-    push_page(&p);
-    (void)now;
+    g_aj_mode = scan ? 1 : 0;
+    static char *scan_argv[] = { "/bin/sh", "-c",
+        "bluetoothctl devices Paired; bluetoothctl --timeout 6 scan on", NULL };
+    static char *paired_argv[] = { "bluetoothctl", "devices", "Paired", NULL };
+    async_start(AJ_BT_SCAN, scan ? scan_argv : paired_argv, 10000,
+                scan ? L("正在扫描蓝牙设备…", "Scanning Bluetooth…") : L("正在读取蓝牙设备…", "Reading Bluetooth…"),
+                -1, NULL, NULL);
 }
 
 static int days_in_month(int year, int mon)
@@ -3374,6 +3672,36 @@ static int confirm_execute(int action, long long now)
         } else {
             toast_set(now, "%s", L("设置失败（需要权限）", "Failed to set time (permission?)"));
         }
+        return 1;
+    }
+    if (action == CA_APP_UNINSTALL) {
+        g_busy = L("正在卸载…", "Uninstalling…");
+        if (sys_present_cb) sys_present_cb();
+        int rc = sys_app_uninstall(g_confirm_path);
+        g_busy = NULL;
+        if (rc == 0) {
+            apps_load();
+            rebuild_drawer();
+            toast_set(now, L("已卸载 %s", "Uninstalled %s"), g_confirm_name);
+        } else {
+            toast_set(now, "%s", L("卸载失败", "Uninstall failed"));
+        }
+        return 1;
+    }
+    if (action == CA_STORAGE_LOGS || action == CA_STORAGE_CACHE) {
+        g_busy = L("正在清理…", "Cleaning…");
+        if (sys_present_cb) sys_present_cb();
+        int rc = sys_storage_cleanup(action == CA_STORAGE_LOGS ? 0 : 1);
+        g_busy = NULL;
+        toast_set(now, rc == 0 ? L("已清理", "Cleaned") : L("清理部分失败", "Cleanup partly failed"));
+        return 1;
+    }
+    if (action == CA_USB_UNMOUNT) {
+        g_busy = L("正在卸载 U 盘…", "Unmounting USB…");
+        if (sys_present_cb) sys_present_cb();
+        int rc = sys_usb_unmount_all();
+        g_busy = NULL;
+        toast_set(now, rc == 0 ? L("USB 已安全卸载", "USB safely unmounted") : L("卸载失败（空闲时重试）", "Unmount failed"));
         return 1;
     }
     if (action == CA_WIFI_FORGET) {
@@ -3440,50 +3768,62 @@ static int confirm_execute(int action, long long now)
 /* ======================== wifi connect flow ======================== */
 static void do_wifi_connect(const char *ssid, const char *pass, long long now)
 {
-    g_busy = L("正在连接…", "Connecting…");
-    if (sys_present_cb) sys_present_cb();
-    int rc = sys_wifi_connect(ssid, pass);
-    g_busy = NULL;
-    if (rc == 0) {
-        status_refresh_heavy(now, 1);
-        toast_set(now, L("已连接到 %s", "Connected to %s"), ssid);
-        wifi_reload();
-    } else {
-        status_refresh_heavy(now, 1);
-        toast_set(now, "%s", L("连接失败", "Connection failed"));
+    if (g_sim) {
+        int rc = sys_wifi_connect(ssid, pass);
+        if (rc == 0) {
+            status_refresh_heavy(now, 1);
+            toast_set(now, L("已连接到 %s", "Connected to %s"), ssid);
+            wifi_reload();
+        } else toast_set(now, "%s", L("连接失败", "Connection failed"));
+        return;
     }
+    char *argv[14];
+    int k = 0;
+    argv[k++] = "nmcli";
+    argv[k++] = "--wait";
+    argv[k++] = "20";
+    argv[k++] = "device";
+    argv[k++] = "wifi";
+    argv[k++] = "connect";
+    argv[k++] = (char *)ssid;
+    if (pass && *pass) {
+        argv[k++] = "password";
+        argv[k++] = (char *)pass;
+    }
+    argv[k++] = "ifname";
+    argv[k++] = "wlan0";
+    argv[k] = NULL;
+    async_start(AJ_WIFI_CONNECT, argv, 26000, L("正在连接…", "Connecting…"), -1, ssid, NULL);
 }
 
 static void do_bt_connect(int idx, long long now)
 {
     if (idx < 0 || idx >= g_bt_n) return;
-    g_busy = L("正在连接…", "Connecting…");
-    if (sys_present_cb) sys_present_cb();
-    int rc = sys_bt_connect(g_bt[idx].mac);
-    g_busy = NULL;
-    if (rc == 0) {
+    if (g_sim) {
         g_bt_connected_idx = idx;
         toast_set(now, L("已连接 %s", "Connected to %s"), g_bt[idx].name);
-    } else {
-        toast_set(now, L("连接失败", "Failed to connect"));
+        BtInfo bi;
+        if (sys_bt_info(&bi) == 0) g_s.bt = bi;
+        return;
     }
-    BtInfo bi;
-    if (sys_bt_info(&bi) == 0) g_s.bt = bi;
+    char mac[32];
+    snprintf(mac, sizeof(mac), "%s", g_bt[idx].mac);
+    char *argv[] = { "bluetoothctl", "connect", mac, NULL };
+    async_start(AJ_BT_CONNECT, argv, 20000, L("正在连接…", "Connecting…"), idx, g_bt[idx].name, NULL);
 }
 
 static void do_bt_disconnect(int idx, long long now)
 {
     if (idx < 0 || idx >= g_bt_n) return;
-    g_busy = L("正在断开…", "Disconnecting…");
-    if (sys_present_cb) sys_present_cb();
-    int rc = sys_bt_disconnect(g_bt[idx].mac);
-    g_busy = NULL;
-    if (rc == 0) {
+    if (g_sim) {
         if (g_bt_connected_idx == idx) g_bt_connected_idx = -1;
         toast_set(now, L("已断开 %s", "Disconnected %s"), g_bt[idx].name);
-    } else {
-        toast_set(now, L("断开失败", "Failed to disconnect"));
+        return;
     }
+    char mac[32];
+    snprintf(mac, sizeof(mac), "%s", g_bt[idx].mac);
+    char *argv[] = { "bluetoothctl", "disconnect", mac, NULL };
+    async_start(AJ_BT_DISCONNECT, argv, 15000, L("正在断开…", "Disconnecting…"), idx, g_bt[idx].name, NULL);
 }
 
 static void do_wifi_activate(const WifiSaved *ws, long long now)
@@ -3528,6 +3868,8 @@ static void do_item_action(int id, const ItemDef *it, long long now)
     case IT_ADB_GUIDE: open_info(INFO_ADB, now); break;
     case IT_USER_INFO: open_info(INFO_USER, now); break;
     case IT_STORAGE: open_info(INFO_STORAGE, now); break;
+    case IT_STORAGE_MGR: open_storage_page(now); break;
+    case IT_DIAG: open_diag(now); break;
     case IT_ABOUT: open_info(INFO_ABOUT, now); break;
     case IT_REBOOT: open_confirm(CA_REBOOT); break;
     case IT_SHUTDOWN: open_confirm(CA_SHUTDOWN); break;
@@ -3564,7 +3906,9 @@ static void item_enter(Page *p, long long now)
     }
 }
 
-static void item_adjust(Page *p, int dir, long long now)
+static void osd_show(long long now, int kind, int value);
+
+static void item_adjust(Page *p, int dir, int press, long long now)
 {
     const ItemDef *it = &g_cat_items[p->cat].items[p->sel];
     switch (it->type) {
@@ -3579,9 +3923,12 @@ static void item_adjust(Page *p, int dir, long long now)
                 if (v > 0) g_last_nonzero_vol = v;
             }
         } else if (it->id == IT_UISCALE) {
-            cfg_scale = clampi(cfg_scale + dir * 5, 100, 300);
+            /* short press: 1% step; held key auto-repeat: 5% step */
+            int step = (press == 2) ? 5 : 1;
+            cfg_scale = clampi(cfg_scale + dir * step, 100, 300);
             cfg_save();
             apply_ui_scale();
+            osd_show(now, 5, cfg_scale);
         }
         break;
     case T_TOGGLE:
@@ -3705,6 +4052,8 @@ static void text_apply(long long now)
         g_text_kind = TXT_HIDDEN_PASS;
         g_text_buf[0] = 0;
         g_text_len = 0;
+        g_text_cursor = 0;
+        g_text_reveal = 0;
         snprintf(g_text_label, sizeof(g_text_label), "%s", L("密码（开放网络留空）", "Password (leave empty if open)"));
         snprintf(g_text_hint, sizeof(g_text_hint), "%s", L("输入 Wi-Fi 密码", "Enter Wi-Fi password"));
         g_text_blink = 1; g_text_blink_t = now;
@@ -3897,6 +4246,17 @@ static int extra_page_key(int code, int press, int shift, int ctrl, int caps, lo
            Host/Port fields are IP/number fields, so also map the F/X/Z/C
            navigation aliases there (33/45/44/46); User keeps them literal so
            names containing f/x/z/c can be typed. */
+        if (press == 1 && code == 60) { ssh_profile_switch(-1); ssh_set_status(0, "已切换配置", "Profile switched"); audio_play(SND_SWITCH); return 1; }
+        if (press == 1 && code == 61) { ssh_profile_switch(1); ssh_set_status(0, "已切换配置", "Profile switched"); audio_play(SND_SWITCH); return 1; }
+        if (press == 1 && code == 62) { /* F4: save as new profile slot */
+            if (ssh_validate()) {
+                if (g_ssh_prof_n < SSH_PROFILES) { g_ssh_prof_cur = g_ssh_prof_n++; snprintf(g_ssh_prof[g_ssh_prof_cur][0], 128, "%s", g_ssh_edit[0]); }
+                ssh_persist_profile();
+                ssh_set_status(0, "已保存新配置", "New profile saved");
+                audio_play(SND_ENTER);
+            } else audio_play(SND_BLOCKED);
+            return 1;
+        }
         int alias_field = (g_ssh_field == 0 || g_ssh_field == 1);
         int ssh_up = (code == 103 || (alias_field && code == 33));
         int ssh_down = (code == 108 || (alias_field && code == 45));
@@ -3910,7 +4270,7 @@ static int extra_page_key(int code, int press, int shift, int ctrl, int caps, lo
         if (press == 1 && esc) { audio_play(SND_BACK); pop_page(); return 1; }
         if (press == 1 && (ssh_up || ssh_down)) {
             if (ssh_up && g_ssh_field > 0) g_ssh_field--;
-            else if (ssh_down && g_ssh_field < 2) g_ssh_field++;
+            else if (ssh_down && g_ssh_field < 3) g_ssh_field++;
             else { audio_play(SND_BLOCKED); return 1; }
             ssh_cursor_clamp(g_ssh_field);
             g_ssh_status[0] = 0; g_ssh_status_err = 0;
@@ -3980,7 +4340,7 @@ static int extra_page_key(int code, int press, int shift, int ctrl, int caps, lo
             } else audio_play(SND_BLOCKED);
             return 1;
         }
-        if (press == 1 && !ctrl && code != 15 && code != 29 && code != 97) {
+        if (press == 1 && !ctrl && code != 15 && code != 29 && code != 97 && code != 60 && code != 61 && code != 62) {
             char c = char_for_key(code, shift, caps);
             if (c) {
                 char *buf = g_ssh_edit[g_ssh_field];
@@ -3996,6 +4356,25 @@ static int extra_page_key(int code, int press, int shift, int ctrl, int caps, lo
                 } else audio_play(SND_BLOCKED);
             }
         }
+        return 1;
+    }
+
+    if (p->kind == PAGE_STORAGE) {
+        if (press == 1 && (esc || back)) { audio_play(SND_BACK); pop_page(); return 1; }
+        if (press == 1 && (up || down)) {
+            if (down) { if (p->sel < g_storage_n - 1) p->sel++; else p->sel = 0; }
+            else { if (p->sel > 0) p->sel--; else p->sel = g_storage_n - 1; }
+            if (p->sel < p->top) p->top = p->sel;
+            if (p->sel >= p->top + UI_INFO_ROWS) p->top = p->sel - UI_INFO_ROWS + 1;
+            if (p->top > g_storage_n - UI_INFO_ROWS) p->top = g_storage_n > UI_INFO_ROWS ? g_storage_n - UI_INFO_ROWS : 0;
+            if (p->top < 0) p->top = 0;
+            audio_play(SND_SWITCH);
+            return 1;
+        }
+        if (press == 1 && (code == 19 || (shift && code == 15))) { storage_reload(); audio_play(SND_SELECT); return 1; } /* R */
+        if (press == 1 && code == 38) { open_confirm(CA_STORAGE_LOGS); audio_play(SND_SELECT); return 1; } /* L */
+        if (press == 1 && code == 46) { open_confirm(CA_STORAGE_CACHE); audio_play(SND_SELECT); return 1; } /* C */
+        if (press == 1 && code == 22) { open_confirm(CA_USB_UNMOUNT); audio_play(SND_SELECT); return 1; } /* U */
         return 1;
     }
 
@@ -4168,6 +4547,7 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
     if (code == 224) { if (press == 1) audio_play(SND_SELECT); brightness_change(-10, now); return 1; }
 
     if (top()->kind == PAGE_SSH || top()->kind == PAGE_IPINFO ||
+        top()->kind == PAGE_STORAGE ||
         top()->kind == PAGE_SNAKE || top()->kind == PAGE_TANK)
         return extra_page_key(code, press, shift, ctrl, caps, now);
 
@@ -4184,6 +4564,37 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
             return 1;
         }
         if (press != 1 && press != 2) return 1;
+        if (g_term_search_on) {
+            if (press == 1 && code == 1) { g_term_search_on = 0; audio_play(SND_BACK); return 1; }
+            if (code == 14 || code == 111) {
+                if (g_term_search_n > 0) g_term_search[--g_term_search_n] = 0;
+                return 1;
+            }
+            if (code == 28 || code == 96) {
+                if (g_term_search_n > 0) {
+                    int dir = shift ? -1 : 1;
+                    if (term_search(&g_term, g_term_search, dir)) {
+                        toast_set(now, L("已找到: %s", "Found: %s"), g_term_search);
+                    } else {
+                        toast_set(now, L("未找到: %s", "Not found: %s"), g_term_search);
+                    }
+                }
+                return 1;
+            }
+            char sc = char_for_key(code, shift, caps);
+            if (sc && g_term_search_n < (int)sizeof(g_term_search) - 1) {
+                g_term_search[g_term_search_n++] = sc;
+                g_term_search[g_term_search_n] = 0;
+            }
+            return 1;
+        }
+        if (press == 1 && ctrl && code == 33) { /* Ctrl+F search */
+            g_term_search_on = 1;
+            g_term_search_n = 0;
+            g_term_search[0] = 0;
+            audio_play(SND_SELECT);
+            return 1;
+        }
         if (code == 1) {
             if (press == 1) {
                 if (!g_term_esc_t0) g_term_esc_t0 = now;
@@ -4212,28 +4623,69 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
             audio_play(SND_SWITCH);
         if (code == 1) { if (press == 1) audio_play(SND_BACK); pop_page(); return 1; }
         if (code == 28 || code == 96) { if (press == 1) audio_play(SND_ENTER); text_apply(now); return 1; }
-        if (press == 1 && ctrl && (code == 22 || code == 17)) { /* Ctrl+U / Ctrl+W */
-            if (code == 22) g_text_len = 0;
-            else {
-                while (g_text_len > 0 && g_text_buf[g_text_len - 1] == ' ') g_text_len--;
-                while (g_text_len > 0 && g_text_buf[g_text_len - 1] != ' ') g_text_len--;
+        if (g_text_cursor < 0) g_text_cursor = 0;
+        if (g_text_cursor > g_text_len) g_text_cursor = g_text_len;
+        if (press == 1 && ctrl) {
+            if (code == 22) { g_text_len = 0; g_text_cursor = 0; g_text_buf[0] = 0; }
+            else if (code == 17) {
+                int c2 = g_text_cursor;
+                while (c2 > 0 && g_text_buf[c2 - 1] == ' ') c2--;
+                while (c2 > 0 && g_text_buf[c2 - 1] != ' ') c2--;
+                memmove(g_text_buf + c2, g_text_buf + g_text_cursor, (size_t)(g_text_len - g_text_cursor + 1));
+                g_text_len -= g_text_cursor - c2;
+                g_text_cursor = c2;
+            } else if (code == 46) { /* Ctrl+C: copy all */
+                snprintf(g_clip, sizeof(g_clip), "%s", g_text_buf);
+                audio_play(SND_SELECT);
+                return 1;
+            } else if (code == 47) { /* Ctrl+V: paste */
+                size_t cl = strlen(g_clip), room = (size_t)text_input_limit() - (size_t)g_text_len;
+                if (cl > room) cl = room;
+                if (cl) {
+                    memmove(g_text_buf + g_text_cursor + cl, g_text_buf + g_text_cursor, (size_t)(g_text_len - g_text_cursor + 1));
+                    memcpy(g_text_buf + g_text_cursor, g_clip, cl);
+                    g_text_cursor += (int)cl; g_text_len += (int)cl;
+                }
+            } else if (code == 19) { /* Ctrl+R: reveal password */
+                g_text_reveal = !g_text_reveal;
+            } else if (code == 30) { /* Ctrl+A: home */
+                g_text_cursor = 0;
+                return 1;
+            } else if (code == 18) { /* Ctrl+E: end */
+                g_text_cursor = g_text_len;
+                return 1;
             }
-            g_text_buf[g_text_len] = 0;
             g_text_blink = 1; g_text_blink_t = now;
             audio_play(SND_KEY_ENTER);
             return 1;
         }
+        if (press == 1 && code == 15) { g_text_reveal = !g_text_reveal; return 1; }
+        if (press == 1 || press == 2) {
+            if (code == 105 || code == 44) { if (g_text_cursor > 0) g_text_cursor--; g_text_blink = 1; g_text_blink_t = now; return 1; }
+            if (code == 106 || code == 46) { if (g_text_cursor < g_text_len) g_text_cursor++; g_text_blink = 1; g_text_blink_t = now; return 1; }
+            if (code == 102) { g_text_cursor = 0; g_text_blink = 1; g_text_blink_t = now; return 1; }
+            if (code == 107) { g_text_cursor = g_text_len; g_text_blink = 1; g_text_blink_t = now; return 1; }
+        }
         if (code == 14 || code == 111) {
-            if (press == 1 && g_text_len > 0) audio_play(SND_KEY_ENTER);
-            if (g_text_len > 0) g_text_buf[--g_text_len] = 0;
+            if (press == 1) audio_play(SND_KEY_ENTER);
+            if (code == 14) {
+                if (g_text_cursor > 0) {
+                    memmove(g_text_buf + g_text_cursor - 1, g_text_buf + g_text_cursor, (size_t)(g_text_len - g_text_cursor + 1));
+                    g_text_cursor--; g_text_len--;
+                }
+            } else if (g_text_cursor < g_text_len) {
+                memmove(g_text_buf + g_text_cursor, g_text_buf + g_text_cursor + 1, (size_t)(g_text_len - g_text_cursor));
+                g_text_len--;
+            }
             g_text_blink = 1; g_text_blink_t = now;
             return 1;
         }
         char c = char_for_key(code, shift, caps);
         if (c && g_text_len < text_input_limit()) {
             if (press == 1) audio_play(SND_KEY_ENTER);
-            g_text_buf[g_text_len++] = c;
-            g_text_buf[g_text_len] = 0;
+            memmove(g_text_buf + g_text_cursor + 1, g_text_buf + g_text_cursor, (size_t)(g_text_len - g_text_cursor + 1));
+            g_text_buf[g_text_cursor++] = c;
+            g_text_len++;
             g_text_blink = 1; g_text_blink_t = now;
         }
         return 1;
@@ -4604,8 +5056,8 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
             if (p->sel >= p->top + UI_ROWS) p->top = p->sel - UI_ROWS + 1;
             return 1;
         }
-        if (left) { if (p->sel < cnt) item_adjust(p, -1, now); return 1; }
-        if (right) { if (p->sel < cnt) item_adjust(p, +1, now); return 1; }
+        if (left) { if (p->sel < cnt) item_adjust(p, -1, press, now); return 1; }
+        if (right) { if (p->sel < cnt) item_adjust(p, +1, press, now); return 1; }
         if (enter) { if (p->sel < cnt) item_enter(p, now); return 1; }
         if (esc || back) {
             status_refresh_heavy(now, 0);
@@ -4823,6 +5275,7 @@ static int longpress_ring_active(long long *t0, int *dur)
 int app_tick(long long now)
 {
     int dirty = 0;
+    async_finish(now);
     if (g_move_mode) dirty = 1;
     if (g_drawer_open && !g_app_menu_open && drawer_marquee_active()) dirty = 1;
     if (g_car_anim) {
@@ -5119,10 +5572,11 @@ static void draw_osd(long long now)
     gfx_rrect(x + 1.5f, y + 2.0f, w, h, 9.0f, RGB565(2, 5, 10), (uint8_t)(a * 150 / 255));
     gfx_rrect(x, y, w, h, 9.0f, C_CARD, a);
     gfx_rrect_stroke(x + 0.5f, y + 0.5f, w - 1, h - 1, 8.5f, 1.0f, C_HL_EDGE, a);
-    uint16_t ic = g_osd_kind == 2 ? IC_BRIGHT : (g_osd_kind == 3 || g_osd_val == 0 ? IC_SPEAKER_MUTE : IC_SPEAKER);
+    uint16_t ic = g_osd_kind == 2 ? IC_BRIGHT : (g_osd_kind == 5 ? IC_SCREEN : (g_osd_kind == 3 || g_osd_val == 0 ? IC_SPEAKER_MUTE : IC_SPEAKER));
     gfx_icon(ic, x + 19.0f, y + 15.0f, 7.4f, C_TEXT, a);
     char label[16] = "", val[16] = "";
     if (g_osd_kind == 2) snprintf(label, sizeof(label), "%s", L("亮度", "Bright"));
+    else if (g_osd_kind == 5) snprintf(label, sizeof(label), "%s", L("缩放", "Scale"));
     else snprintf(label, sizeof(label), "%s", L("音量", "Volume"));
     if (g_osd_kind == 3) snprintf(val, sizeof(val), "%s", L("静音", "Muted"));
     else snprintf(val, sizeof(val), "%d%%", g_osd_val);
@@ -5132,6 +5586,7 @@ static void draw_osd(long long now)
     gfx_rrect(bx, by, bw, 4.0f, 2.0f, C_CARD_EDGE, a);
     float pct = g_osd_kind == 3 ? 0.0f : (float)g_osd_val / 100.0f;
     if (g_osd_kind == 2) pct = (float)(g_osd_val - 5) / 95.0f;
+    if (g_osd_kind == 5) pct = (float)(g_osd_val - 100) / 200.0f;
     if (pct < 0.0f) pct = 0.0f;
     if (pct > 1.0f) pct = 1.0f;
     if (pct > 0.01f)
@@ -5694,13 +6149,14 @@ static void render_text(long long now)
     gfx_rrect(UI_CARD_X, UI_CARD_Y, UI_CARD_W, UI_CARD_H, 9, C_CARD, 255);
     gfx_rrect_stroke(UI_CARD_X + 0.5f, UI_CARD_Y + 0.5f, UI_CARD_W - 1, UI_CARD_H - 1, 8.5f, 1.0f, C_CARD_EDGE, 255);
     draw_text_fit_cy(20, 42.0f, g_text_label, UI_FS, 284.0f, C_DIM, 255, 0);
-    /* input box */
     gfx_rrect(16, 53, 288, 40, 8, RGB565(14, 25, 42), 255);
     gfx_rrect_stroke(16.5f, 53.5f, 287.0f, 39.0f, 7.5f, 1.5f, C_HL_EDGE, 235);
-    int masked = (g_text_kind == TXT_WIFI_PASS || g_text_kind == TXT_HIDDEN_PASS);
-    char show[96];
+    int masked = ((g_text_kind == TXT_WIFI_PASS || g_text_kind == TXT_HIDDEN_PASS) && !g_text_reveal);
+    if (g_text_cursor < 0) g_text_cursor = 0;
+    if (g_text_cursor > g_text_len) g_text_cursor = g_text_len;
+    char show[256];
     if (masked) {
-        int l = g_text_len < 60 ? g_text_len : 60;
+        int l = g_text_len < 50 ? g_text_len : 50;
         memset(show, '*', (size_t)l);
         show[l] = 0;
     } else {
@@ -5712,21 +6168,55 @@ static void render_text(long long now)
     } else {
         draw_text_fit_cy(28, cy, show, UI_FS, 264.0f, C_TEXT, 255, 0);
     }
-    int tw = gfx_text_w(show, 15.0f);
+    /* cursor at logical position */
+    int vis_cur = g_text_cursor;
+    if (masked && vis_cur > 50) vis_cur = 50;
+    char pre[256];
+    int pn = vis_cur < (int)sizeof(g_text_buf) ? vis_cur : (int)sizeof(g_text_buf) - 1;
+    memcpy(pre, masked ? show : g_text_buf, (size_t)pn);
+    pre[pn] = 0;
+    int tw = gfx_text_w(pre, UI_FS);
     if (tw > 264) tw = 264;
     if (g_text_blink) {
         gfx_rrect((float)(28 + tw + 1), 63.0f, 1.8f, 20.0f, 0.9f, C_ACCENT, 255);
     }
     draw_text_fit_cy(20, 108.0f, g_text_hint, UI_FS, 284.0f, C_DIMMER, 255, 0);
-    /* character count for non-password */
-    if (!masked) {
-        char cc[32];
-        snprintf(cc, sizeof(cc), "%d/%d", g_text_len, text_input_limit());
+    if (!masked || g_text_kind == TXT_WIFI_PASS || g_text_kind == TXT_HIDDEN_PASS) {
+        char cc[40];
+        snprintf(cc, sizeof(cc), "%d/%d %s", g_text_len, text_input_limit(),
+                 (g_text_kind == TXT_WIFI_PASS || g_text_kind == TXT_HIDDEN_PASS) ? (g_text_reveal ? L("显示", "Show") : L("隐藏", "Hide")) : "");
         draw_text_cy(304, 130.0f, cc, UI_FS, C_DIMMER, 255, 2);
     }
-    Hint lh[] = { { 0, "Esc", L("取消", "Cancel") } };
+    Hint lh[] = { { 0, "Esc", L("取消", "Cancel") }, { 0, "Ctrl+V", L("粘贴", "Paste") } };
     Hint rh[] = { { 0, "OK", L("确认", "Confirm") } };
-    draw_bottom(lh, 1, rh, 1);
+    draw_bottom(lh, 2, rh, 1);
+}
+
+static void render_storage(long long now)
+{
+    draw_bg();
+    Page *p = top();
+    draw_topbar(L("存储与 USB", "Storage & USB"), now);
+    gfx_rrect(UI_CARD_X, UI_CARD_Y, UI_CARD_W, UI_CARD_H, 9, C_CARD, 255);
+    gfx_rrect_stroke(UI_CARD_X + 0.5f, UI_CARD_Y + 0.5f, UI_CARD_W - 1, UI_CARD_H - 1, 8.5f, 1.0f, C_CARD_EDGE, 255);
+    int rows = UI_INFO_ROWS;
+    int max_top = g_storage_n > rows ? g_storage_n - rows : 0;
+    if (p->top > max_top) p->top = max_top;
+    if (p->top < 0) p->top = 0;
+    for (int r = 0; r < rows; r++) {
+        int idx2 = p->top + r;
+        if (idx2 >= g_storage_n) break;
+        float cy = 39.0f + r * g_ui_info_pitch;
+        if (idx2 == p->sel) {
+            gfx_rrect(8, cy - 8.0f, 304, 16.0f, 6.0f, C_HL, 255);
+            gfx_rrect(10.5f, cy - 5.2f, 2.6f, 10.4f, 1.3f, C_ACCENT, 255);
+        }
+        draw_text_fit_cy(18, cy, g_storage_lines[idx2], UI_FS, 284.0f,
+                         idx2 == p->sel ? C_TEXT : RGB565(206, 218, 234), 255, 0);
+    }
+    Hint lh[] = { { 0, "R", L("刷新", "Refresh") }, { 0, "L", L("清日志", "Logs") }, { 0, "C", L("清缓存", "Cache") } };
+    Hint rh[] = { { 0, "U", L("卸U盘", "Unmount") }, { 0, "Esc", L("返回", "Back") } };
+    draw_bottom(lh, 3, rh, 2);
 }
 
 /* ---- info ---- */
@@ -6176,26 +6666,33 @@ static void draw_help_box(const char *title, const char *const *lines, int n)
     draw_text_fit_cy(160, (float)(y + 17), title, UI_FS, 252, C_ACCENT, 255, 1);
     for (int i = 0; i < n; i++)
         draw_text_fit_cy(32, (float)(y + 36 + i * 18), lines[i], UI_FS, 256, C_TEXT, 255, 0);
+    if (g_term_search_on) {
+        gfx_rrect(10, 124, 300, 18, 7, C_CARD, 250);
+        gfx_rrect_stroke(10.5f, 124.5f, 299, 17, 6.5f, 1.0f, C_HL_EDGE, 230);
+        char sp[96];
+        snprintf(sp, sizeof(sp), "%s %s_", L("查找:", "Find:"), g_term_search);
+        draw_text_fit_cy(18, 133.0f, sp, UI_FS, 284.0f, C_TEXT, 255, 0);
+    }
 }
 
 static void render_ssh(long long now)
 {
     draw_bg();
     draw_topbar(L("SSH 客户端", "SSH Client"), now);
-    gfx_rrect(4, 27, 312, 115, 9, C_CARD, 255);
-    gfx_rrect_stroke(4.5f, 27.5f, 311.0f, 114.0f, 8.5f, 1.0f, C_CARD_EDGE, 255);
-    const char *labels[3] = { L("主机", "Host"), L("端口", "Port"), L("用户", "User") };
-    for (int i = 0; i < 3; i++) {
-        float ry = 35.0f + i * 24.0f;
-        float cy = ry + 10.0f;
+    gfx_rrect(4, 25, 312, 117, 9, C_CARD, 255);
+    gfx_rrect_stroke(4.5f, 25.5f, 311.0f, 116.0f, 8.5f, 1.0f, C_CARD_EDGE, 255);
+    const char *labels[4] = { L("主机", "Host"), L("端口", "Port"), L("用户", "User"), L("密钥", "Key") };
+    for (int i = 0; i < 4; i++) {
+        float ry = 31.0f + i * 18.0f;
+        float cy = ry + 8.6f;
         int sel = (i == g_ssh_field && !g_ssh_help);
         if (sel) {
-            gfx_rrect(7, ry, 306, 20.2f, 6.8f, C_HL, 255);
-            gfx_rrect_stroke(7.5f, ry + 0.5f, 305, 19.2f, 6.3f, 1.0f, C_HL_EDGE, 190);
-            gfx_rrect(10.5f, cy - 6.2f, 2.8f, 12.4f, 1.4f, C_ACCENT, 255);
+            gfx_rrect(7, ry, 306, 17.0f, 6.0f, C_HL, 255);
+            gfx_rrect_stroke(7.5f, ry + 0.5f, 305, 16.0f, 5.5f, 1.0f, C_HL_EDGE, 190);
+            gfx_rrect(10.5f, cy - 5.4f, 2.6f, 10.8f, 1.3f, C_ACCENT, 255);
         }
-        draw_text_fit_cy(18, cy, labels[i], UI_FS, 44.0f, sel ? C_TEXT : C_DIM, 255, 0);
-        char val[200];
+        draw_text_fit_cy(18, cy, labels[i], UI_FS, 42.0f, sel ? C_TEXT : C_DIM, 255, 0);
+        char val[240];
         if (sel) {
             int cur = g_ssh_cursor[i];
             int n = (int)strlen(g_ssh_edit[i]);
@@ -6203,30 +6700,28 @@ static void render_ssh(long long now)
             if (cur > n) cur = n;
             snprintf(val, sizeof(val), "%.*s_%s", cur, g_ssh_edit[i], g_ssh_edit[i] + cur);
         } else {
-            snprintf(val, sizeof(val), "%s", g_ssh_edit[i]);
+            snprintf(val, sizeof(val), "%s", g_ssh_edit[i][0] ? g_ssh_edit[i] : "-");
         }
-        draw_text_fit_cy(64, cy, val, UI_FS, 234.0f, sel ? C_TEXT : C_DIM, 255, 0);
+        draw_text_fit_cy(62, cy, val, UI_FS, 236.0f, sel ? C_TEXT : C_DIM, 255, 0);
     }
+    char pv[32];
+    snprintf(pv, sizeof(pv), "%d/%d", g_ssh_prof_cur + 1, g_ssh_prof_n > 0 ? g_ssh_prof_n : 1);
+    draw_text_cy(304, 36.0f, pv, 10.5f, C_DIMMER, 255, 2);
     if (g_ssh_status[0])
-        draw_text_fit_cy(160, 125.0f, g_ssh_status, UI_FS, 284.0f,
+        draw_text_fit_cy(160, 113.0f, g_ssh_status, UI_FS, 284.0f,
                          g_ssh_status_err ? C_RED : C_GREEN, 255, 1);
-    Hint lh[] = {
-        { IC_ARROW_UP, "", "" },
-        { IC_ARROW_DOWN, "", L("选择", "Sel") },
-    };
-    Hint rh[] = {
-        { 0, "Tab", L("保存", "Save") },
-        { 0, "OK", L("连接", "Connect") },
-    };
+    Hint lh[] = { { 0, "F2", L("配置", "Next") }, { 0, "F4", L("新建", "New") } };
+    Hint rh[] = { { 0, "Tab", L("保存", "Save") }, { 0, "OK", L("连接", "Connect") } };
     draw_bottom(lh, 2, rh, 2);
     if (g_ssh_help) {
-        const char *lines[4] = {
-            L("↑↓ 选择输入项", "Up/Down: choose field"),
-            L("Tab 保存配置", "Tab: save profile"),
+        const char *lines[5] = {
+            L("↑↓ 选择主机/端口/用户/密钥", "Up/Down: Host/Port/User/Key"),
+            L("Tab 保存当前配置", "Tab: save current profile"),
+            L("F2 切换多配置 F4 新建", "F2: next profile, F4: new"),
             L("OK 连接并打开终端", "OK: connect in terminal"),
-            L("Esc 返回，Fn+H 帮助", "Esc: back, Fn+H: help"),
+            L("Esc 返回，F1 帮助", "Esc: back, F1: help"),
         };
-        draw_help_box(L("SSH 帮助", "SSH Help"), lines, 4);
+        draw_help_box(L("SSH 帮助", "SSH Help"), lines, 5);
     }
 }
 
@@ -6490,6 +6985,7 @@ void app_render(long long now)
     case PAGE_TERM: render_term(now); break;
     case PAGE_SSH: render_ssh(now); break;
     case PAGE_IPINFO: render_ipinfo(now); break;
+    case PAGE_STORAGE: render_storage(now); break;
     case PAGE_SNAKE: render_snake(now); break;
     case PAGE_TANK: render_tank(now); break;
     default: render_home(now); break;

@@ -78,7 +78,18 @@ The device build uses `aarch64-linux-gnu-gcc -static` and requires the
   carousel (the full drawer keeps it); icons wiggle; footer shows Move /
   Drop / Del / Cancel.
 - Settings: arrow keys navigate (lists wrap around); Left/Right adjusts
-  sliders/choices; `OK` confirms; Esc/Back returns.
+  sliders/choices; `OK` confirms; Esc/Back returns. UI scale moves 1% per tap
+  (100–300%, any integer) and 5% per held-key repeat, with a percentage OSD.
+- Storage & USB, diagnostics, timezone: Settings → System has a Storage & USB
+  page (df/USB list; `R` refresh, `L` clean logs, `C` clean cache, `U` safely
+  unmount USB), an Export Diagnostics action (writes `~/zero-diag-*.txt` with
+  boot time, battery health/power, network, timezone, config and recent log),
+  and Date/Time → Time Zone. App menu (Space) now also has App Details and
+  Uninstall for external apps.
+- Async backend: Wi-Fi connect and Bluetooth scan/connect/disconnect now run
+  as timed background jobs with a busy indicator instead of blocking input;
+  the framebuffer flush copies only changed scanline spans (`ZERO_FB_FULL=1`
+  forces full refresh).
 - Top bar: Left/Right cycles visible quick icons; `OK` opens the quick panel;
   Esc closes. Quick panels: brightness/volume sliders, Wi-Fi power/networks,
   Bluetooth power/paired/scan, battery info, power actions, clock/calendar.
@@ -116,8 +127,13 @@ The device build uses `aarch64-linux-gnu-gcc -static` and requires the
   saved networks; saved networks accept OK to activate or Space (with
   confirmation) to forget. Bluetooth paired list uses OK to connect/disconnect
   and Space (with confirmation) to unpair/remove; scanning list OK connects.
-- Text fields: Ctrl+U clears the whole line, Ctrl+W deletes the last word;
-  holding Backspace repeats deletion.
+- Text fields: cursor editing with Left/Right/Home/End, insert/delete at the
+  cursor; Ctrl+U clears the whole line, Ctrl+W deletes the previous word,
+  Ctrl+C/V copies/pastes the whole buffer, Ctrl+R or Tab toggles password
+  visibility; holding Backspace repeats deletion. Battery info includes design
+  capacity, health % and real-time power. SSH form has a fourth Key field and
+  4 profiles (F2 prev, F3 next, F4 save as new, Tab save). Terminal gains
+  Ctrl+F output search (Enter next, Shift+Enter previous, Esc close).
 - Startup: Bluetooth status query is deferred until ~250 ms after app_init so
   the first frame is not blocked; device logs `[boot] display+input ready`,
   `[boot] app_init done` and `[boot] first frame` timings to stderr /

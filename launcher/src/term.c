@@ -857,3 +857,86 @@ void term_write(Terminal *t, const char *s, size_t n)
     }
     t->view_off = 0;
 }
+
+static int term_cp_utf8(uint32_t cp, char *out)
+{
+    if (cp < 0x80) { out[0] = (char)cp; return 1; }
+    if (cp < 0x800) { out[0] = (char)(0xC0 | (cp >> 6)); out[1] = (char)(0x80 | (cp & 63)); return 2; }
+    if (cp < 0x10000) { out[0] = (char)(0xE0 | (cp >> 12)); out[1] = (char)(0x80 | ((cp >> 6) & 63)); out[2] = (char)(0x80 | (cp & 63)); return 3; }
+    out[0] = (char)(0xF0 | (cp >> 18)); out[1] = (char)(0x80 | ((cp >> 12) & 63));
+    out[2] = (char)(0x80 | ((cp >> 6) & 63)); out[3] = (char)(0x80 | (cp & 63)); return 4;
+}
+
+static void term_row_text(const TermCell *row, char *out, size_t cap)
+{
+    int col = TERM_COLS;
+    while (col > 0 && (row[col - 1].cp == ' ' || row[col - 1].cp == 0)) col--;
+    size_t o = 0;
+    for (int i = 0; i < col && o + 5 < cap; i++) {
+        uint32_t cp = row[i].cp ? row[i].cp : ' ';
+        if (row[i].attr & TERM_ATTR_INVISIBLE) cp = ' ';
+        o += (size_t)term_cp_utf8(cp, out + o);
+    }
+    out[o] = 0;
+}
+
+int term_snapshot(const Terminal *t, char *out, size_t cap)
+{
+    if (!t || !out || cap == 0) return 0;
+    size_t o = 0;
+    out[0] = 0;
+    char line[TERM_COLS * 4 + 8];
+    for (int i = 0; i < t->hist_n; i++) {
+        term_row_text(t->hist[i], line, sizeof(line));
+        int n = snprintf(out + o, cap - o, "%s\n", line);
+        if (n < 0 || (size_t)n >= cap - o) break;
+        o += (size_t)n;
+    }
+    for (int r = 0; r < TERM_ROWS; r++) {
+        term_row_text(t->cells[r], line, sizeof(line));
+        int n = snprintf(out + o, cap - o, "%s\n", line);
+        if (n < 0 || (size_t)n >= cap - o) break;
+        o += (size_t)n;
+    }
+    return (int)o;
+}
+
+static int contains_ci(const char *hay, const char *needle)
+{
+    if (!needle || !*needle) return 1;
+    size_t nl = strlen(needle);
+    for (const char *p = hay; *p; p++) {
+        size_t i = 0;
+        while (i < nl && p[i] && tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i])) i++;
+        if (i == nl) return 1;
+    }
+    return 0;
+}
+
+int term_search(Terminal *t, const char *needle, int dir)
+{
+    if (!t || !needle || !*needle) return 0;
+    int total = t->hist_n + TERM_ROWS;
+    int start_line;
+    if (t->hist_n <= 0) start_line = 0;
+    else start_line = t->hist_n - t->view_off + (dir < 0 ? TERM_ROWS : 0);
+    if (start_line < 0) start_line = 0;
+    if (start_line >= total) start_line = total - 1;
+    char line[TERM_COLS * 4 + 8];
+    for (int step = 1; step <= total; step++) {
+        int idx;
+        if (dir < 0) { idx = start_line - step; if (idx < 0) idx += total + 1; }
+        else { idx = start_line + step; if (idx >= total) idx -= total; }
+        if (idx < 0 || idx >= total) continue;
+        if (idx < t->hist_n) term_row_text(t->hist[idx], line, sizeof(line));
+        else term_row_text(t->cells[idx - t->hist_n], line, sizeof(line));
+        if (contains_ci(line, needle)) {
+            int newer = t->hist_n - idx;
+            if (newer < 0) newer = 0;
+            if (newer > t->hist_n) newer = t->hist_n;
+            t->view_off = newer;
+            return 1;
+        }
+    }
+    return 0;
+}
