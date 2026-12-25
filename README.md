@@ -66,8 +66,10 @@ The device build uses `aarch64-linux-gnu-gcc -static` and requires the
   closes; Left/Right and `OK` operate as usual; tap `Space` opens the same
   edit menu; `OK` opens the app. Holding `Space` starts Move Position only if
   the app is in the carousel, otherwise a toast asks to add it first.
-- Drawer labels: only the selected (highlighted) app scrolls its long name;
-  other long names are truncated with an ellipsis.
+- Drawer labels: only the selected (highlighted) app scrolls when its name
+  truly exceeds the drawer cell width at the current font and UI scale; names
+  that fit (e.g. "LoRa 1262" at default 120%) stay static, and other long
+  names are truncated with an ellipsis.
 - Drawer & recents: recently launched apps are moved to the front of the full
   app drawer; arrow keys (including the F/X/Z/C aliases) move the selection,
   Space opens the app menu, and Esc/Backspace closes the drawer. The drawer

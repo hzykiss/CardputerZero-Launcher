@@ -2070,11 +2070,21 @@ static void draw_app_icon(const GfxImage *im, float x, float y, float w, float h
     else gfx_image_draw(im, x, y, w, h, alpha);
 }
 
-#define DRAWER_LABEL_MAXW 53.0f
+/* Drawer grid cell width (the highlighted tile is 55.2 px wide at 320 px).
+ * Leave a tiny visual margin; text widths are measured with the current font
+ * and UI scale so names that only just fit (for example "LoRa 1262" at the
+ * default 120% Pixel Mono) stay still instead of needlessly scrolling. */
+#define DRAWER_CELL_W   55.2f
+#define DRAWER_LABEL_MAXW (DRAWER_CELL_W - 1.0f)
+static int drawer_label_fits(const char *s)
+{
+    return (float)gfx_text_w(s, UI_FS) <= DRAWER_LABEL_MAXW + 0.5f;
+}
+
 static void draw_drawer_label(float cx, float cy, const char *s, uint16_t col, long long now, int selected)
 {
     float tw = (float)gfx_text_w(s, UI_FS);
-    if (tw <= DRAWER_LABEL_MAXW || !selected) {
+    if (!selected || drawer_label_fits(s)) {
         draw_text_fit_cy((int)cx, cy, s, UI_FS, DRAWER_LABEL_MAXW, col, 255, 1);
         return;
     }
@@ -2099,7 +2109,7 @@ static int drawer_marquee_active(void)
     int app = drawer_app_at(sel);
     if (app < 0) return 0;
     const AppEntry *a = &g_apps[app];
-    return (float)gfx_text_w(app_display_name(a), UI_FS) > DRAWER_LABEL_MAXW + 0.5f;
+    return !drawer_label_fits(app_display_name(a));
 }
 
 static void draw_drawer_overlay(long long now)
