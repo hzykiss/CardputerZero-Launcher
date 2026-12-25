@@ -434,6 +434,7 @@ int cfg_theme = 0;
 int cfg_icon_style = 0;
 int cfg_scale = 120;
 int cfg_dark_time = 0;
+int cfg_lock_delay = 0; /* 0=immediate after screen off, 7=never */
 int cfg_external_kb = 0;
 int cfg_eth_on = 0;
 int cfg_sound = 1;
@@ -450,11 +451,18 @@ int cfg_bar_order[CFG_BAR_MAX] = { 1, 8, 2, 3, 4, 5, 6, 7 };
 int cfg_bar_on[CFG_BAR_MAX] = { 1, 1, 1, 1, 1, 1, 1, 1 };
 
 static const int g_dark_secs[] = { 0, 10, 30, 60, 120, 180, 300 };
+static const int g_lock_delays[] = { 0, 10, 30, 60, 120, 180, 300, -1 };
 
 int cfg_dark_seconds(void)
 {
     if (cfg_dark_time < 0 || cfg_dark_time > 6) return 0;
     return g_dark_secs[cfg_dark_time];
+}
+
+int cfg_lock_delay_seconds(void)
+{
+    if (cfg_lock_delay < 0 || cfg_lock_delay > 7) return 0;
+    return g_lock_delays[cfg_lock_delay];
 }
 
 void cfg_load(void)
@@ -494,6 +502,7 @@ void cfg_load(void)
         else if (strcmp(k, "icon_style") == 0) { int ic = atoi(v); if (ic >= 0 && ic <= 2) cfg_icon_style = ic; }
         else if (strcmp(k, "scale") == 0) { int sc = atoi(v); if (sc >= 100 && sc <= 300) cfg_scale = sc; }
         else if (strcmp(k, "dark_time") == 0) { int d = atoi(v); if (d >= 0 && d <= 6) cfg_dark_time = d; }
+        else if (strcmp(k, "lock_delay") == 0) { int d = atoi(v); if (d >= 0 && d <= 7) cfg_lock_delay = d; }
         else if (strcmp(k, "external_kb") == 0) cfg_external_kb = atoi(v) ? 1 : 0;
         else if (strcmp(k, "eth") == 0) cfg_eth_on = atoi(v) ? 1 : 0;
         else if (strcmp(k, "sound") == 0) cfg_sound = atoi(v) ? 1 : 0;
@@ -590,8 +599,8 @@ void cfg_save(void)
     int font_id = (cfg_font >= 0 && cfg_font < g_font_profile_count)
                 ? g_font_profiles[cfg_font].persist_id
                 : g_font_profiles[CFG_FONT_DEFAULT].persist_id;
-    fprintf(f, "lang=%d\nfont=%d\ntheme=%d\nicon_style=%d\nscale=%d\ndark_time=%d\nexternal_kb=%d\neth=%d\nsound=%d\nbt_named_only=%d\ntab_bar=%d\nbar_order=",
-            cfg_lang, font_id, cfg_theme, cfg_icon_style, cfg_scale, cfg_dark_time, cfg_external_kb, cfg_eth_on, cfg_sound, cfg_bt_named_only, cfg_tab_bar);
+    fprintf(f, "lang=%d\nfont=%d\ntheme=%d\nicon_style=%d\nscale=%d\ndark_time=%d\nlock_delay=%d\nexternal_kb=%d\neth=%d\nsound=%d\nbt_named_only=%d\ntab_bar=%d\nbar_order=",
+            cfg_lang, font_id, cfg_theme, cfg_icon_style, cfg_scale, cfg_dark_time, cfg_lock_delay, cfg_external_kb, cfg_eth_on, cfg_sound, cfg_bt_named_only, cfg_tab_bar);
     for (int i = 0; i < CFG_BAR_MAX; i++) fprintf(f, "%s%d", i ? "," : "", cfg_bar_order[i]);
     fprintf(f, "\nbar_on=");
     for (int i = 0; i < CFG_BAR_MAX; i++) fprintf(f, "%s%d", i ? "," : "", cfg_bar_on[i] ? 1 : 0);
@@ -746,6 +755,28 @@ int sys_wifi_connected(char *ssid, size_t n)
         if (!sim_wifi_on || !sim_wifi_connected) return 0;
         if (ssid && n) snprintf(ssid, n, "%s", sim_wifi_ssid);
         return 1;
+    }
+    /* Fast path: a disconnected wlan0 is never "connected"; an associated
+     * link reports its SSID via iwgetid in a few milliseconds (vs ~100 ms
+     * for a synchronous nmcli query on every status refresh). */
+    char state[32];
+    if (sys_read_file("/sys/class/net/wlan0/operstate", state, sizeof(state)) >= 0 &&
+        strncmp(state, "up", 2) != 0)
+        return 0;
+    char iw[256];
+    int iec = -1;
+    const char *iwbin = access("/usr/sbin/iwgetid", X_OK) == 0 ? "/usr/sbin/iwgetid"
+                      : (access("/sbin/iwgetid", X_OK) == 0 ? "/sbin/iwgetid" : "iwgetid");
+    char *iargs[] = { (char *)iwbin, "-r", "wlan0", NULL };
+    if (run_cmd(iargs, iw, sizeof(iw), &iec) == 0 && iec == 0) {
+        char *nl = strchr(iw, '\n');
+        if (nl) *nl = 0;
+        if (iw[0]) {
+            if (ssid && n) snprintf(ssid, n, "%s", iw);
+            return 1;
+        }
+    } else if (iec == 127) {
+        /* iwgetid unavailable: fall back to nmcli below. */
     }
     char out[2048];
     char *args[] = { "nmcli", "-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device", "status", NULL };
@@ -1072,6 +1103,24 @@ int sys_bt_info(BtInfo *out)
     return 0;
 }
 
+void sys_bt_quick(int *present, int *powered)
+{
+    int pr = 0, pw = 0;
+    if (g_sim) {
+        pr = 1;
+        pw = sim_bt_powered;
+    } else {
+        pr = access("/sys/class/bluetooth/hci0", F_OK) == 0;
+        if (pr) {
+            int st = sys_read_int_file("/sys/class/bluetooth/hci0/rfkill0/state", 0);
+            int soft = sys_read_int_file("/sys/class/bluetooth/hci0/rfkill0/soft", 0);
+            pw = (st > 0 && soft == 0);
+        }
+    }
+    if (present) *present = pr;
+    if (powered) *powered = pw;
+}
+
 int sys_bt_set_powered(int on)
 {
     if (g_sim) { sim_bt_powered = on ? 1 : 0; return 0; }
@@ -1362,6 +1411,42 @@ int sys_timezone(char *out, size_t n)
         if (nl) *nl = 0;
     }
     return 0;
+}
+
+void sys_time_status(int *ntp, int *synced, char *tz, size_t tzn)
+{
+    if (ntp) *ntp = 0;
+    if (synced) *synced = 0;
+    if (tz && tzn) tz[0] = 0;
+    if (g_sim) {
+        if (ntp) *ntp = sim_ntp;
+        if (synced) *synced = 1;
+        if (tz && tzn) snprintf(tz, tzn, "%s", sim_tz);
+        return;
+    }
+    char out[512];
+    char *args[] = { "timedatectl", "show", "-p", "NTP", "-p", "NTPSynchronized", "-p", "Timezone", NULL };
+    int ec = -1;
+    if (run_cmd(args, out, sizeof(out), &ec) == 0 && ec == 0) {
+        char *save = NULL;
+        for (char *line = strtok_r(out, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+            if (strncmp(line, "NTP=", 4) == 0) {
+                if (ntp) *ntp = strstr(line + 4, "yes") != NULL;
+            } else if (strncmp(line, "NTPSynchronized=", 16) == 0) {
+                if (synced) *synced = strstr(line + 16, "yes") != NULL;
+            } else if (strncmp(line, "Timezone=", 9) == 0) {
+                if (tz && tzn) {
+                    snprintf(tz, tzn, "%s", line + 9);
+                    char *nl = strchr(tz, '\n');
+                    if (nl) *nl = 0;
+                }
+            }
+        }
+    }
+    if (tz && tzn && !tz[0] && sys_read_file("/etc/timezone", tz, tzn) >= 0) {
+        char *nl = strchr(tz, '\n');
+        if (nl) *nl = 0;
+    }
 }
 
 int sys_clock_synced(void)

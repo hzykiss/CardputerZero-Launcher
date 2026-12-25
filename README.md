@@ -111,6 +111,11 @@ The device build uses `aarch64-linux-gnu-gcc -static` and requires the
   enters/confirms the highlighted category, page, choice, text or action just
   like `OK`; Esc/Back returns. UI scale moves 1% per tap (100–300%, any
   integer) and 5% per held-key repeat, with a percentage OSD.
+- Screen Off / Auto Lock: Settings → Screen has separate Screen Off (`dark_time`)
+  and Auto Lock (`lock_delay`) choices. Screen Off blanks the backlight; Auto
+  Lock locks immediately, 10/30 s, 1/2/3/5 min after screen off, or never.
+  Any key during the delay wakes without locking. Once locked, any key wakes
+  the screen but only `OK` unlocks; Space and other keys play the blocked sound.
 - Storage & USB, diagnostics, timezone: Settings → System has a Storage & USB
   page (df/USB list; `R` refresh, `L` clean logs, `C` clean cache, `U` safely
   unmount USB), an Export Diagnostics action (writes `~/zero-diag-*.txt` with
@@ -270,6 +275,7 @@ theme=0           # 0 dark, 1 light
 icon_style=0      # 0 color, 1 mono, 2 accent
 scale=120         # UI scale 100-300: 1% per tap, 5% while held (default 120%)
 dark_time=0       # 0 never, otherwise index in DarkTime options
+lock_delay=0      # 0 immediate after screen off, 1..6 = 10s/30s/1/2/3/5min, 7 = never
 external_kb=0
 eth=0
 sound=1           # official key sound effects

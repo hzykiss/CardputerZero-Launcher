@@ -107,6 +107,7 @@ extern int cfg_theme;      /* 0 = dark, 1 = light */
 extern int cfg_icon_style; /* 0 = color, 1 = mono, 2 = accent */
 extern int cfg_scale;      /* UI scale percent 100..300 */
 extern int cfg_dark_time;  /* index 0..6 */
+extern int cfg_lock_delay; /* index 0..7: lock delay after screen off */
 extern int cfg_external_kb;
 extern int cfg_eth_on;
 extern int cfg_sound;     /* key sound effects on/off, default 1 */
@@ -127,6 +128,7 @@ extern int cfg_bar_on[CFG_BAR_MAX];
 void cfg_load(void);
 void cfg_save(void);
 int  cfg_dark_seconds(void);
+int  cfg_lock_delay_seconds(void); /* -1 = never, 0 = immediate */
 
 /* screen */
 int  sys_brightness_get(void);
@@ -158,6 +160,7 @@ int  sys_eth_set_enabled(int on);
 
 /* bluetooth */
 int  sys_bt_info(BtInfo *out);
+void sys_bt_quick(int *present, int *powered);
 int  sys_bt_set_powered(int on);
 int  sys_bt_set_alias(const char *alias);
 int  sys_bt_set_discoverable(int on);
@@ -179,6 +182,7 @@ int  sys_ntp_set(int on);
 int  sys_set_time(int year, int mon, int day, int hour, int min);
 void sys_localtime(struct tm *tm);
 int  sys_timezone(char *out, size_t n);
+void sys_time_status(int *ntp, int *synced, char *tz, size_t tzn);
 int  sys_timezone_set(const char *tz);
 int  sys_clock_synced(void);
 int  sys_rtc_present(void);

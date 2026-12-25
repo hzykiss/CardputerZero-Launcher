@@ -70,7 +70,7 @@ enum { CAT_SCREEN = 0, CAT_SOUND, CAT_WIFI, CAT_ETH, CAT_BT, CAT_KB, CAT_EXT, CA
 enum { AK_EXT = 0, AK_CLI = 1, AK_PY = 2, AK_SSH = 3, AK_IP = 4, AK_SNAKE = 5, AK_TANK = 6 };
 
 enum {
-    IT_BRIGHT = 1, IT_DARKTIME, IT_FONT, IT_THEME, IT_ICONSTYLE, IT_UISCALE, IT_VOLUME, IT_KEYSOUND,
+    IT_BRIGHT = 1, IT_DARKTIME, IT_LOCKDELAY, IT_FONT, IT_THEME, IT_ICONSTYLE, IT_UISCALE, IT_VOLUME, IT_KEYSOUND,
     IT_WIFI_EN, IT_WIFI_NETS, IT_WIFI_HIDDEN,
     IT_ETH_EN, IT_ETH_INFO,
     IT_BT_POWER, IT_BT_ALIAS, IT_BT_DISC, IT_BT_NAMED, IT_BT_PAIRED, IT_BT_SCAN,
@@ -93,6 +93,7 @@ typedef struct {
 static const ItemDef items_screen[] = {
     { IT_BRIGHT,   T_SLIDER, "亮度",     "Brightness"     },
     { IT_DARKTIME, T_CHOICE, "自动熄屏", "Screen Off"      },
+    { IT_LOCKDELAY,T_CHOICE, "自动锁屏", "Auto Lock"       },
     { IT_FONT,     T_CHOICE, "字体",     "Font"            },
     { IT_THEME,    T_CHOICE, "主题",     "Theme"           },
     { IT_ICONSTYLE,T_CHOICE, "图标风格", "Icon Style"      },
@@ -203,6 +204,8 @@ static int g_sp = 1;
 static int g_locked = 0;
 static int g_lock_awake = 0;
 static long long g_last_activity = 0;
+static int g_screen_off = 0;        /* backlight off by idle, not locked yet */
+static long long g_screen_off_t0 = 0;
 static const char *g_busy = NULL;
 static char g_toast[128];
 static long long g_toast_until = 0;
@@ -426,6 +429,20 @@ static const char *dark_opt_long(int i)
     static const char *zh[] = { "从不", "10 秒", "30 秒", "1 分钟", "2 分钟", "3 分钟", "5 分钟" };
     static const char *en[] = { "Never", "10 seconds", "30 seconds", "1 minute", "2 minutes", "3 minutes", "5 minutes" };
     if (i < 0 || i > 6) i = 0;
+    return cfg_lang ? en[i] : zh[i];
+}
+static const char *lock_delay_opt_short(int i)
+{
+    static const char *zh[] = { "立即", "10 秒", "30 秒", "1 分钟", "2 分钟", "3 分钟", "5 分钟", "从不" };
+    static const char *en[] = { "Immediate", "10 s", "30 s", "1 min", "2 min", "3 min", "5 min", "Never" };
+    if (i < 0 || i > 7) i = 0;
+    return cfg_lang ? en[i] : zh[i];
+}
+static const char *lock_delay_opt_long(int i)
+{
+    static const char *zh[] = { "熄屏后立即锁定", "熄屏 10 秒后", "熄屏 30 秒后", "熄屏 1 分钟后", "熄屏 2 分钟后", "熄屏 3 分钟后", "熄屏 5 分钟后", "从不自动锁定" };
+    static const char *en[] = { "Immediately after screen off", "10 seconds after screen off", "30 seconds after screen off", "1 minute after screen off", "2 minutes after screen off", "3 minutes after screen off", "5 minutes after screen off", "Never lock automatically" };
+    if (i < 0 || i > 7) i = 0;
     return cfg_lang ? en[i] : zh[i];
 }
 static const char *lang_opt(int i, int shortform)
@@ -1407,12 +1424,18 @@ static void status_refresh_heavy(long long now, int force)
     if (!force && now - g_heavy_ts < 2500) return;
     g_heavy_ts = now;
     g_s.wifi_conn = sys_wifi_connected(g_s.ssid, sizeof(g_s.ssid));
-    g_s.vol = sys_volume_get();
-    if (g_s.vol > 0) g_last_nonzero_vol = g_s.vol;
-    sys_bt_info(&g_s.bt);
-    g_s.ntp = sys_ntp_get();
-    sys_timezone(g_s.tz, sizeof(g_s.tz));
-    g_s.synced = sys_clock_synced();
+    if (force) {
+        g_s.vol = sys_volume_get();
+        if (g_s.vol > 0) g_last_nonzero_vol = g_s.vol;
+    }
+    int bt_present = g_s.bt.present, bt_powered = g_s.bt.powered;
+    sys_bt_quick(&bt_present, &bt_powered);
+    int bt_changed = (bt_present != g_s.bt.present);
+    g_s.bt.present = bt_present;
+    g_s.bt.powered = bt_powered;
+    if (force || (bt_present && (bt_changed || !g_s.bt.alias[0])))
+        sys_bt_info(&g_s.bt);
+    sys_time_status(&g_s.ntp, &g_s.synced, g_s.tz, sizeof(g_s.tz));
     g_s.rtc = sys_rtc_present();
     device_info_refresh();
     status_refresh_light();
@@ -2514,6 +2537,7 @@ static int item_choice_cur(int id)
 {
     switch (id) {
     case IT_DARKTIME: return cfg_dark_time;
+    case IT_LOCKDELAY: return cfg_lock_delay;
     case IT_FONT: return cfg_font;
     case IT_LANG: return cfg_lang;
     case IT_THEME: return cfg_theme;
@@ -2533,6 +2557,7 @@ static int item_choice_count(int id)
     if (id == IT_THEME) return 2;
     if (id == IT_ICONSTYLE) return 3;
     if (id == IT_TIME_TZ) return TZ_COUNT;
+    if (id == IT_LOCKDELAY) return 8;
     return 7;
 }
 static const char *item_choice_label(int id, int idx, int shortform)
@@ -2545,6 +2570,7 @@ static const char *item_choice_label(int id, int idx, int shortform)
         return cfg_lang ? en[idx] : zh[idx];
     }
     if (id == IT_TIME_TZ) return (idx >= 0 && idx < TZ_COUNT) ? g_tz_list[idx] : "UTC";
+    if (id == IT_LOCKDELAY) return shortform ? lock_delay_opt_short(idx) : lock_delay_opt_long(idx);
     if (id == IT_ICONSTYLE) {
         static const char *zh[] = { "原版彩色", "单色线稿", "主题强调色" };
         static const char *en[] = { "Original Color", "Mono", "Accent" };
@@ -2564,6 +2590,10 @@ static void item_choice_set(int id, int idx, long long now)
     }
     if (id == IT_DARKTIME) {
         cfg_dark_time = clampi(idx, 0, 6);
+        cfg_save();
+        g_last_activity = now;
+    } else if (id == IT_LOCKDELAY) {
+        cfg_lock_delay = clampi(idx, 0, 7);
         cfg_save();
         g_last_activity = now;
     } else if (id == IT_FONT) {
@@ -4179,6 +4209,26 @@ static void home_activate(int idx, long long now)
     }
 }
 
+static void enter_screen_off(long long now)
+{
+    g_screen_off = 1;
+    g_screen_off_t0 = now;
+    g_held_key = 0;
+    g_held_count = 0;
+    g_car_hold_dir = 0;
+    g_car_hold_code = 0;
+    g_car_hold_next = 0;
+    sys_backlight_raw(0);
+}
+
+static void wake_screen_off(long long now)
+{
+    g_screen_off = 0;
+    g_screen_off_t0 = 0;
+    g_last_activity = now;
+    sys_brightness_set(g_s.bright > 0 ? g_s.bright : 80);
+}
+
 static void enter_lock(long long now)
 {
     if (top()->kind == PAGE_TERM) {
@@ -4189,6 +4239,8 @@ static void enter_lock(long long now)
         pop_page();
     }
     home_overlay_reset();
+    g_screen_off = 0;
+    g_screen_off_t0 = 0;
     g_locked = 1;
     g_lock_awake = 0;
     g_last_activity = now;
@@ -4529,6 +4581,10 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
         g_car_hold_code = 0;
         g_car_hold_next = 0;
     }
+    if (g_screen_off && !g_locked) {
+        if (press == 1) wake_screen_off(now);
+        return 1;
+    }
     if (g_locked) {
         if (press != 1) return 1;
         if (!g_lock_awake) {
@@ -4537,7 +4593,7 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
             else audio_play(SND_SELECT);
             return 1;
         }
-        if (code == 28 || code == 96 || code == 57) {
+        if (code == 28 || code == 96) {
             g_locked = 0;
             g_last_activity = now;
             audio_play(SND_UNLOCK);
@@ -5465,8 +5521,10 @@ int app_tick(long long now)
         status_refresh_heavy(now, 1);
         dirty = 1;
     }
-    /* periodic heavy status (SSID/volume/BT/time); light refresh is 1 Hz */
-    if (now - g_heavy_ts >= 8000) {
+    /* periodic heavy status; defer while the carousel animates / keys are
+     * active so synchronous helper commands never cause motion hitching */
+    if (now - g_heavy_ts >= 8000 && !g_car_hold_dir && !g_car_anim &&
+        now - g_last_activity >= 1000) {
         status_refresh_heavy(now, 0);
         dirty = 1;
     }
@@ -5525,11 +5583,20 @@ int app_tick(long long now)
             g_held_key = 0;
         }
     }
-    /* idle lock */
+    /* idle screen off, then optional lock delay */
     int secs = cfg_dark_seconds();
-    if (secs > 0 && !g_locked && now - g_last_activity >= (long long)secs * 1000) {
-        enter_lock(now);
+    if (secs > 0 && !g_locked && !g_screen_off &&
+        now - g_last_activity >= (long long)secs * 1000) {
+        if (cfg_lock_delay_seconds() == 0) enter_lock(now);
+        else enter_screen_off(now);
         dirty = 1;
+    }
+    if (g_screen_off && !g_locked) {
+        int delay = cfg_lock_delay_seconds();
+        if (delay > 0 && now - g_screen_off_t0 >= (long long)delay * 1000) {
+            enter_lock(now);
+            dirty = 1;
+        }
     }
     return dirty;
 }
@@ -5617,11 +5684,19 @@ int app_poll_ms(long long now)
     }
     if (now - g_light_ts >= 1000) next = 16;
     int secs = cfg_dark_seconds();
-    if (secs > 0 && !g_locked) {
+    if (secs > 0 && !g_locked && !g_screen_off) {
         long long deadline = g_last_activity + (long long)secs * 1000;
         long long rem = deadline - now;
         if (rem < 16) rem = 16;
         if (rem < next) next = rem;
+    }
+    if (g_screen_off && !g_locked) {
+        int delay = cfg_lock_delay_seconds();
+        if (delay > 0) {
+            long long rem = g_screen_off_t0 + (long long)delay * 1000 - now;
+            if (rem < 16) rem = 16;
+            if (rem < next) next = rem;
+        }
     }
     if (next < 16) next = 16;
     return (int)next;
@@ -6086,6 +6161,7 @@ static const char *item_top_title(const ItemDef *it)
     case IT_TAB_TOPBAR: return L("Tab 顶栏", "Tab Topbar");
     case IT_SWITCH_OFFICIAL: return L("官方桌面", "Official Desktop");
     case IT_DARKTIME: return L("自动熄屏", "Screen Off");
+    case IT_LOCKDELAY: return L("自动锁屏", "Auto Lock");
     case IT_KEYSOUND: return L("按键音效", "Key Sounds");
     default: return cfg_lang ? it->en : it->zh;
     }
@@ -7104,6 +7180,8 @@ void app_init(void)
     g_apps_fs_sig = apps_fs_sig();
     long long now = sys_now_ms();
     g_last_activity = now;
+    g_screen_off = 0;
+    g_screen_off_t0 = 0;
     g_sp = 1;
     memset(&g_st[0], 0, sizeof(g_st[0]));
     g_st[0].kind = PAGE_HOME;
@@ -7135,6 +7213,8 @@ int app_sim_screen(const char *name)
 {
     g_locked = 0;
     g_lock_awake = 0;
+    g_screen_off = 0;
+    g_screen_off_t0 = 0;
     home_overlay_reset();
     g_busy = NULL;
     g_toast_until = 0;
