@@ -207,4 +207,8 @@ int  sys_boot_time(char *out, size_t n);
 int  sys_app_uninstall(const char *desktop_file);
 int  sys_ssh_known_hosts_clear(void);
 
+/* account management (root helper, optional error message) */
+int  sys_user_rename(const char *new_name, char *msg, size_t msg_n);
+int  sys_user_set_password(const char *password, char *msg, size_t msg_n);
+
 #endif

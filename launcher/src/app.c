@@ -16,6 +16,10 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#ifndef ZERO_VERSION
+#define ZERO_VERSION "dev"
+#endif
+
 /* ======================== data ======================== */
 #define MAX_APPS 40
 
@@ -72,7 +76,7 @@ enum {
     IT_BT_POWER, IT_BT_ALIAS, IT_BT_DISC, IT_BT_NAMED, IT_BT_PAIRED, IT_BT_SCAN,
     IT_KB_EXT, IT_EXT5V, IT_GROVE5V, IT_BAT_INFO,
     IT_TIME_INFO, IT_NTP, IT_TIME_MANUAL, IT_TIME_TZ,
-    IT_ADB, IT_ADB_GUIDE, IT_USER_INFO,
+    IT_ADB, IT_ADB_GUIDE, IT_USER_INFO, IT_USER_RENAME, IT_USER_PASS,
     IT_DEVICE, IT_LANG, IT_STORAGE, IT_STORAGE_MGR, IT_DIAG, IT_ABOUT, IT_REBOOT, IT_SHUTDOWN,
     IT_BRAND, IT_TAB_TOPBAR, IT_SWITCH_OFFICIAL
 };
@@ -130,7 +134,9 @@ static const ItemDef items_dev[] = {
     { IT_ADB_GUIDE, T_ACTION, "ADB 使用指南", "ADB Guide" },
 };
 static const ItemDef items_user[] = {
-    { IT_USER_INFO, T_ACTION, "账号信息", "Account Info" },
+    { IT_USER_INFO,   T_ACTION, "账号信息",   "Account Info"    },
+    { IT_USER_RENAME, T_TEXT,   "修改用户名", "Change Username" },
+    { IT_USER_PASS,   T_TEXT,   "修改密码",   "Change Password" },
 };
 static const ItemDef items_time[] = {
     { IT_TIME_INFO,   T_ACTION, "日期与时间",   "Date & Time Info" },
@@ -177,8 +183,8 @@ enum {
     PAGE_SSH, PAGE_IPINFO, PAGE_STORAGE, PAGE_SNAKE, PAGE_TANK
 };
 enum { INFO_BATTERY = 1, INFO_ETH, INFO_TIME, INFO_STORAGE, INFO_ABOUT, INFO_DEVICE, INFO_USER, INFO_ADB, INFO_APP, INFO_DIAG };
-enum { TXT_BT_ALIAS = 1, TXT_WIFI_PASS, TXT_HIDDEN_SSID, TXT_HIDDEN_PASS, TXT_BRAND };
-enum { CA_REBOOT = 1, CA_SHUTDOWN, CA_TIME, CA_WIFI_FORGET, CA_BT_REMOVE, CA_APP_UNINSTALL, CA_STORAGE_LOGS, CA_STORAGE_CACHE, CA_USB_UNMOUNT };
+enum { TXT_BT_ALIAS = 1, TXT_WIFI_PASS, TXT_HIDDEN_SSID, TXT_HIDDEN_PASS, TXT_BRAND, TXT_USER_NAME, TXT_USER_PASS, TXT_USER_PASS2 };
+enum { CA_REBOOT = 1, CA_SHUTDOWN, CA_TIME, CA_WIFI_FORGET, CA_BT_REMOVE, CA_APP_UNINSTALL, CA_STORAGE_LOGS, CA_STORAGE_CACHE, CA_USB_UNMOUNT, CA_USER_RENAME };
 
 typedef struct {
     int kind;
@@ -336,6 +342,8 @@ static int g_wifi_tab = 0; /* 0 = scan, 1 = saved */
 static char g_confirm_id[96];
 static char g_confirm_name[64];
 static char g_confirm_path[512];
+static char g_pending_new_user[40];
+static char g_pending_new_pass[128];
 static void open_info(int kind, long long now);
 static void open_confirm(int action);
 
@@ -1323,7 +1331,7 @@ static void device_info_refresh(void)
         g_dev.mem_avail_mb = 167;
         snprintf(g_dev.os, sizeof(g_dev.os), "Debian 13 (trixie)");
         snprintf(g_dev.kernel, sizeof(g_dev.kernel), "6.18.39+rpt-rpi-v8");
-        snprintf(g_dev.launcher, sizeof(g_dev.launcher), "Zero Launcher 1.0");
+        snprintf(g_dev.launcher, sizeof(g_dev.launcher), "Zero Launcher %s", ZERO_VERSION);
         return;
     }
     AboutInfo ai;
@@ -1331,7 +1339,7 @@ static void device_info_refresh(void)
     snprintf(g_dev.model, sizeof(g_dev.model), "M5Stack Cardputer Zero");
     snprintf(g_dev.soc, sizeof(g_dev.soc), "Broadcom BCM2837");
     snprintf(g_dev.kernel, sizeof(g_dev.kernel), "%s", ai.release[0] ? ai.release : "-");
-    snprintf(g_dev.launcher, sizeof(g_dev.launcher), "Zero Launcher 1.0");
+    snprintf(g_dev.launcher, sizeof(g_dev.launcher), "Zero Launcher %s", ZERO_VERSION);
     g_dev.mem_total_mb = 0;
     g_dev.mem_avail_mb = 0;
     char buf[4096];
@@ -2675,15 +2683,15 @@ static void build_info(int kind)
         if (cfg_lang) {
             info_add("Username: %s", user);
             info_add("Hostname: %s", host);
-            info_add("Password changes are not supported.");
             info_add("Launcher account UID: %d", (int)getuid());
-            info_add("Note: Settings only displays account information; no password is stored by the launcher.");
+            info_add("Change Username / Change Password are in this menu.");
+            info_add("Rename migrates home, group, sudoers and autologin, then reboots.");
         } else {
             info_add("用户名: %s", user);
             info_add("主机名: %s", host);
-            info_add("不支持修改密码");
             info_add("启动器账号 UID: %d", (int)getuid());
-            info_add("提示: 本页仅显示账号信息，启动器不存储密码，也不修改账号密码。");
+            info_add("修改用户名 / 修改密码 在本菜单中操作。");
+            info_add("改名会迁移主目录、用户组、sudoers、自动登录后重启。");
         }
     } else if (kind == INFO_ADB) {
         AdbInfo a = g_adb;
@@ -2749,7 +2757,7 @@ static void build_info(int kind)
         int up_m = ai.uptime_s / 60;
         if (cfg_lang) {
             info_add("Cardputer Zero Launcher");
-            info_add("Version: 1.0 (native C, direct framebuffer)");
+            info_add("Version: %s (native C, direct framebuffer)", ZERO_VERSION);
             info_add("Device: %s", ai.hostname[0] ? ai.hostname : "M5StackZero");
             info_add("Kernel: %s %s", ai.sysname, ai.release);
             info_add("IP address: %s", ai.ip);
@@ -2761,7 +2769,7 @@ static void build_info(int kind)
             info_add("Text: stb_truetype (MIT/Public Domain)");
         } else {
             info_add("Cardputer Zero 启动器");
-            info_add("版本: 1.0（原生 C，直写帧缓冲）");
+            info_add("版本: %s（原生 C，直写帧缓冲）", ZERO_VERSION);
             info_add("设备: %s", ai.hostname[0] ? ai.hostname : "M5StackZero");
             info_add("内核: %s %s", ai.sysname, ai.release);
             info_add("IP 地址: %s", ai.ip);
@@ -2845,11 +2853,37 @@ static void open_choice(int cat, int item_idx, long long now)
 
 static const char *brand_name(void) { return cfg_brand[0] ? cfg_brand : "ZERO"; }
 #define BRAND_MAX_LEN 12
-static int text_input_limit(void) { return g_text_kind == TXT_BRAND ? BRAND_MAX_LEN : 63; }
+static int text_is_password_kind(int kind)
+{
+    return kind == TXT_WIFI_PASS || kind == TXT_HIDDEN_PASS ||
+           kind == TXT_USER_PASS || kind == TXT_USER_PASS2;
+}
+static int text_input_limit(void)
+{
+    if (g_text_kind == TXT_BRAND) return BRAND_MAX_LEN;
+    if (g_text_kind == TXT_USER_NAME) return 32;
+    return 63;
+}
+static int valid_username(const char *s)
+{
+    size_t n = s ? strlen(s) : 0;
+    if (n < 1 || n > 32 || !(s[0] >= 'a' && s[0] <= 'z')) return 0;
+    for (size_t i = 1; i < n; i++) {
+        char c = s[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-'))
+            return 0;
+    }
+    return 1;
+}
+static void secure_zero(char *p, size_t n)
+{
+    volatile char *v = (volatile char *)p;
+    while (n--) *v++ = 0;
+}
 
 static void open_text(int kind, const char *title, const char *label, const char *prefill, const char *hint, long long now)
 {
-    (void)now;
+    if (kind != TXT_USER_PASS2) secure_zero(g_pending_new_pass, sizeof(g_pending_new_pass));
     g_text_kind = kind;
     snprintf(g_text_title, sizeof(g_text_title), "%s", title);
     snprintf(g_text_label, sizeof(g_text_label), "%s", label);
@@ -3661,6 +3695,20 @@ static int confirm_execute(int action, long long now)
         if (sys_bt_info(&bi) == 0) g_s.bt = bi;
         return 1;
     }
+    if (action == CA_USER_RENAME) {
+        char msg[192] = "";
+        g_busy = L("正在准备修改用户名…", "Preparing username change…");
+        if (sys_present_cb) sys_present_cb();
+        int rc = sys_user_rename(g_pending_new_user, msg, sizeof(msg));
+        g_busy = NULL;
+        if (rc == 0) {
+            toast_set(now, "%s", L("正在应用更改，设备即将重启…", "Applying changes, device will reboot…"));
+        } else {
+            toast_set(now, "%s", msg[0] ? msg : L("修改用户名失败", "Failed to rename user"));
+            if (g_sp > 1 && top()->kind == PAGE_CONFIRM) pop_page();
+        }
+        return 1;
+    }
     if (action == CA_REBOOT) {
         g_busy = L("正在重启…", "Rebooting…");
         if (sys_present_cb) sys_present_cb();
@@ -3807,6 +3855,18 @@ static void item_enter(Page *p, long long now)
         } else if (it->id == IT_BRAND) {
             open_text(TXT_BRAND, L("左上角名称", "Top-left Name"), L("顶栏名称", "Top-bar name"),
                       cfg_brand, L("显示在顶栏左上角的文字", "Text shown at the top-left"), now);
+        } else if (it->id == IT_USER_RENAME) {
+            char user[64], host[128];
+            sys_account_info(user, sizeof(user), host, sizeof(host));
+            open_text(TXT_USER_NAME, L("修改用户名", "Change Username"),
+                      L("新用户名", "New username"), user,
+                      L("小写字母开头，可含 a-z 0-9 _ -，最长 32 位；确认后自动重启",
+                        "Start with a-z; a-z 0-9 _ -; max 32; reboots after confirm"), now);
+        } else if (it->id == IT_USER_PASS) {
+            open_text(TXT_USER_PASS, L("修改密码", "Change Password"),
+                      L("新密码", "New password"), "",
+                      L("输入新密码（至少 1 位，支持字母数字符号）",
+                        "Enter new password (at least 1 char)"), now);
         }
         break;
     case T_ACTION: do_item_action(it->id, it, now); break;
@@ -3969,6 +4029,65 @@ static void text_apply(long long now)
         snprintf(ssid, sizeof(ssid), "%s", g_pending_ssid);
         do_wifi_connect(ssid, g_text_buf, now);
         pop_page();
+    } else if (g_text_kind == TXT_USER_NAME) {
+        if (!valid_username(g_text_buf)) {
+            toast_set(now, "%s", L("用户名需以小写字母开头，仅含 a-z 0-9 _ -，最长 32 位",
+                                   "Username needs a-z start, only a-z 0-9 _ -, max 32"));
+            return;
+        }
+        char cur[64], host[128];
+        sys_account_info(cur, sizeof(cur), host, sizeof(host));
+        if (!strcmp(cur, g_text_buf)) {
+            toast_set(now, "%s", L("用户名未改变", "Username unchanged"));
+            return;
+        }
+        snprintf(g_pending_new_user, sizeof(g_pending_new_user), "%s", g_text_buf);
+        audio_play(SND_ENTER);
+        pop_page();
+        open_confirm(CA_USER_RENAME);
+    } else if (g_text_kind == TXT_USER_PASS) {
+        if (g_text_len < 1) {
+            toast_set(now, "%s", L("密码不能为空", "Password cannot be empty"));
+            return;
+        }
+        if (strchr(g_text_buf, ':') || strchr(g_text_buf, '\n') || strchr(g_text_buf, '\r')) {
+            toast_set(now, "%s", L("密码不能包含冒号或换行", "Password cannot contain colon or newline"));
+            return;
+        }
+        snprintf(g_pending_new_pass, sizeof(g_pending_new_pass), "%s", g_text_buf);
+        secure_zero(g_text_buf, sizeof(g_text_buf));
+        g_text_len = 0;
+        g_text_cursor = 0;
+        g_text_reveal = 0;
+        g_text_kind = TXT_USER_PASS2;
+        snprintf(g_text_label, sizeof(g_text_label), "%s", L("确认新密码", "Confirm new password"));
+        snprintf(g_text_hint, sizeof(g_text_hint), "%s",
+                 L("再次输入新密码，两次一致后按 OK", "Re-enter the new password, then press OK"));
+        g_text_blink = 1;
+        g_text_blink_t = now;
+    } else if (g_text_kind == TXT_USER_PASS2) {
+        if (strcmp(g_text_buf, g_pending_new_pass) != 0) {
+            toast_set(now, "%s", L("两次密码不一致，请重新输入", "Passwords do not match; try again"));
+            secure_zero(g_text_buf, sizeof(g_text_buf));
+            g_text_len = 0;
+            g_text_cursor = 0;
+            g_text_blink = 1;
+            g_text_blink_t = now;
+            return;
+        }
+        char msg[192] = "";
+        g_busy = L("正在修改密码…", "Changing password…");
+        if (sys_present_cb) sys_present_cb();
+        int rc = sys_user_set_password(g_pending_new_pass, msg, sizeof(msg));
+        g_busy = NULL;
+        secure_zero(g_text_buf, sizeof(g_text_buf));
+        secure_zero(g_pending_new_pass, sizeof(g_pending_new_pass));
+        if (rc == 0) {
+            toast_set(now, "%s", L("密码已更新", "Password updated"));
+            pop_page();
+        } else {
+            toast_set(now, "%s", msg[0] ? msg : L("密码修改失败", "Failed to change password"));
+        }
     }
 }
 
@@ -4150,8 +4269,8 @@ static int extra_page_key(int code, int press, int shift, int ctrl, int caps, lo
     if (press != 1 && press != 2) return 1;
 
     if (p->kind == PAGE_SSH) {
-        /* Host (IP) and Port are numeric/address fields, so keep the built-in
-           F/X/Z/C navigation aliases there; User and Key type them literally. */
+        /* SSH is a text-entry page: F/X/Z/C always type literal letters in
+           every field. Only real arrow keys move fields/cursors. */
         if (press == 1 && code == 60) { ssh_profile_switch(-1); ssh_set_status(0, "已切换配置", "Profile switched"); audio_play(SND_SWITCH); return 1; }
         if (press == 1 && code == 61) { ssh_profile_switch(1); ssh_set_status(0, "已切换配置", "Profile switched"); audio_play(SND_SWITCH); return 1; }
         if (press == 1 && code == 62) { /* F4: save as new profile slot */
@@ -4163,11 +4282,10 @@ static int extra_page_key(int code, int press, int shift, int ctrl, int caps, lo
             } else audio_play(SND_BLOCKED);
             return 1;
         }
-        int alias_field = (g_ssh_field == 0 || g_ssh_field == 1);
-        int ssh_up = (code == 103 || (alias_field && code == 33));
-        int ssh_down = (code == 108 || (alias_field && code == 45));
-        int ssh_left = (code == 105 || (alias_field && code == 44));
-        int ssh_right = (code == 106 || (alias_field && code == 46));
+        int ssh_up = rup;
+        int ssh_down = rdown;
+        int ssh_left = rleft;
+        int ssh_right = rright;
         if (helpkey && press == 1) { g_ssh_help = !g_ssh_help; audio_play(SND_SELECT); return 1; }
         if (g_ssh_help) {
             if (press == 1 && (esc || back || enter)) { g_ssh_help = 0; audio_play(SND_BACK); }
@@ -4435,10 +4553,8 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
         return 1;
     }
     if (press == 1) {
-        int ssh_alias_nav = (top()->kind == PAGE_SSH && g_ssh_field <= 1);
         int repeatable = (code == 1 || code == 103 || code == 108 ||
-                          code == 105 || code == 106 || code == 14 || code == 111 ||
-                          (ssh_alias_nav && (code == 33 || code == 45 || code == 44 || code == 46)));
+                          code == 105 || code == 106 || code == 14 || code == 111);
         if (repeatable) {
             g_held_key = code; g_held_t0 = now; g_held_next = now + (code == 1 ? 500 : 380); g_held_count = 0;
         }
@@ -4537,7 +4653,16 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
     if (p->kind == PAGE_TEXT) {
         if (press == 1 && (code == 103 || code == 108 || code == 105 || code == 106 || code == 15))
             audio_play(SND_SWITCH);
-        if (code == 1) { if (press == 1) audio_play(SND_BACK); pop_page(); return 1; }
+        if (code == 1) {
+            if (press == 1) {
+                secure_zero(g_pending_new_pass, sizeof(g_pending_new_pass));
+                if (g_text_kind == TXT_USER_PASS || g_text_kind == TXT_USER_PASS2)
+                    secure_zero(g_text_buf, sizeof(g_text_buf));
+                audio_play(SND_BACK);
+                pop_page();
+            }
+            return 1;
+        }
         if (code == 28 || code == 96) { if (press == 1) audio_play(SND_ENTER); text_apply(now); return 1; }
         if (g_text_cursor < 0) g_text_cursor = 0;
         if (g_text_cursor > g_text_len) g_text_cursor = g_text_len;
@@ -5737,8 +5862,8 @@ static void build_cat_summary(int cat, char *out, size_t n)
         break;
     }
     case 9:
-        if (cfg_lang) snprintf(out, n, "Language: English\nCardputer Zero Launcher 1.0");
-        else snprintf(out, n, "语言：简体中文\nCardputer Zero 启动器 1.0");
+        if (cfg_lang) snprintf(out, n, "Language: English\nCardputer Zero Launcher %s", ZERO_VERSION);
+        else snprintf(out, n, "语言：简体中文\nCardputer Zero 启动器 %s", ZERO_VERSION);
         break;
     }
 }
@@ -6100,7 +6225,8 @@ static void render_text(long long now)
     draw_text_fit_cy(20, 42.0f, g_text_label, UI_FS, 284.0f, C_DIM, 255, 0);
     gfx_rrect(16, 53, 288, 40, 8, RGB565(14, 25, 42), 255);
     gfx_rrect_stroke(16.5f, 53.5f, 287.0f, 39.0f, 7.5f, 1.5f, C_HL_EDGE, 235);
-    int masked = ((g_text_kind == TXT_WIFI_PASS || g_text_kind == TXT_HIDDEN_PASS) && !g_text_reveal);
+    int is_pw = text_is_password_kind(g_text_kind);
+    int masked = (is_pw && !g_text_reveal);
     if (g_text_cursor < 0) g_text_cursor = 0;
     if (g_text_cursor > g_text_len) g_text_cursor = g_text_len;
     char show[256];
@@ -6130,10 +6256,10 @@ static void render_text(long long now)
         gfx_rrect((float)(28 + tw + 1), 63.0f, 1.8f, 20.0f, 0.9f, C_ACCENT, 255);
     }
     draw_text_fit_cy(20, 108.0f, g_text_hint, UI_FS, 284.0f, C_DIMMER, 255, 0);
-    if (!masked || g_text_kind == TXT_WIFI_PASS || g_text_kind == TXT_HIDDEN_PASS) {
-        char cc[40];
+    if (!masked || is_pw) {
+        char cc[48];
         snprintf(cc, sizeof(cc), "%d/%d %s", g_text_len, text_input_limit(),
-                 (g_text_kind == TXT_WIFI_PASS || g_text_kind == TXT_HIDDEN_PASS) ? (g_text_reveal ? L("显示", "Show") : L("隐藏", "Hide")) : "");
+                 is_pw ? (g_text_reveal ? L("显示", "Show") : L("隐藏", "Hide")) : "");
         draw_text_cy(304, 130.0f, cc, UI_FS, C_DIMMER, 255, 2);
     }
     Hint lh[] = { { 0, "Esc", L("取消", "Cancel") }, { 0, "Ctrl+V", L("粘贴", "Paste") } };
@@ -6416,27 +6542,31 @@ static void render_confirm(long long now)
     int is_time = (p->confirm_action == CA_TIME);
     int is_wifi = (p->confirm_action == CA_WIFI_FORGET);
     int is_bt = (p->confirm_action == CA_BT_REMOVE);
-    int is_danger = !is_time && !is_wifi && !is_bt;
-    gfx_icon(is_time ? IC_CLOCK : (is_wifi ? IC_WIFI : (is_bt ? IC_BLUETOOTH : (is_reboot ? IC_REBOOT : IC_POWER))), 160.0f, 47.0f, 10.5f,
-             is_time ? C_ACCENT : (is_reboot ? C_ACCENT : C_ORANGE), 255);
+    int is_user = (p->confirm_action == CA_USER_RENAME);
+    int is_danger = !is_time && !is_wifi && !is_bt && !is_user;
+    gfx_icon(is_user ? IC_LOCK : (is_time ? IC_CLOCK : (is_wifi ? IC_WIFI : (is_bt ? IC_BLUETOOTH : (is_reboot ? IC_REBOOT : IC_POWER)))), 160.0f, 47.0f, 10.5f,
+             (is_time || is_reboot || is_user) ? C_ACCENT : C_ORANGE, 255);
     char titlebuf[96];
     if (is_wifi) snprintf(titlebuf, sizeof(titlebuf), L("忘记 %s？", "Forget %s?"), g_confirm_name);
     else if (is_bt) snprintf(titlebuf, sizeof(titlebuf), L("移除 %s？", "Remove %s?"), g_confirm_name);
+    else if (is_user) snprintf(titlebuf, sizeof(titlebuf), L("改名为 %s？", "Rename to %s?"), g_pending_new_user);
     const char *title = is_wifi ? titlebuf
                        : (is_bt ? titlebuf
+                       : (is_user ? titlebuf
                        : (is_time ? L("写入硬件时钟？", "Write to RTC?")
-                       : (is_reboot ? L("重启设备？", "Reboot device?") : L("关闭设备？", "Power off device?"))));
+                       : (is_reboot ? L("重启设备？", "Reboot device?") : L("关闭设备？", "Power off device?")))));
     char tmsg[64];
     if (is_time) snprintf(tmsg, sizeof(tmsg), "%04d-%02d-%02d %02d:%02d", g_ts_vals[0], g_ts_vals[1], g_ts_vals[2], g_ts_vals[3], g_ts_vals[4]);
     const char *msg = is_time ? tmsg
                       : (is_wifi ? L("将删除已保存的 Wi-Fi 配置。", "The saved Wi-Fi profile will be deleted.")
                       : (is_bt ? L("将取消配对并忘记此设备。", "The device will be unpaired and forgotten.")
+                      : (is_user ? L("迁移主目录并更新配置，然后重启。", "Rename account, migrate files, reboot.")
                       : (is_reboot ? L("设备将立即重启。", "The device will restart now.")
-                                   : L("设备将立即关机，需重新开机。", "The device will power off now."))));
+                                   : L("设备将立即关机，需重新开机。", "The device will power off now.")))));
     draw_text_fit_cy(160, 68.0f, title, UI_FS, 236.0f, C_TEXT, 255, 1);
     draw_text_fit_cy(160, 84.0f, msg, UI_FS, 236.0f, C_DIM, 255, 1);
     const char *bl = is_time ? L("否", "No") : L("取消", "Cancel");
-    const char *br = is_time ? L("是", "Yes") : (is_wifi ? L("忘记", "Forget") : (is_bt ? L("移除", "Remove") : (is_reboot ? L("重启", "Reboot") : L("关机", "Power Off"))));
+    const char *br = is_time ? L("是", "Yes") : (is_wifi ? L("忘记", "Forget") : (is_bt ? L("移除", "Remove") : (is_user ? L("确认", "Rename") : (is_reboot ? L("重启", "Reboot") : L("关机", "Power Off")))));
     float bw = 104.0f, bh = 28.0f;
     float bx0 = 51.0f, bx1 = 165.0f;
     float by = 99.0f;
@@ -6445,7 +6575,7 @@ static void render_confirm(long long now)
     gfx_rrect_stroke(bx0 + 0.5f, by + 0.5f, bw - 1, bh - 1, 7.5f, 1.2f, p->sel == 0 ? C_HL_EDGE : C_CARD_EDGE, 255);
     draw_text_cy((int)(bx0 + bw * 0.5f), by + bh * 0.5f, bl, UI_FS, C_TEXT, 255, 1);
     /* confirm */
-    uint16_t cfill = (is_time || is_reboot || is_wifi || is_bt) ? C_ACCENT : RGB565(186, 63, 73);
+    uint16_t cfill = (is_time || is_reboot || is_wifi || is_bt || is_user) ? C_ACCENT : RGB565(186, 63, 73);
     gfx_rrect(bx1, by, bw, bh, 8, p->sel == 1 ? cfill : RGB565(16, 27, 45), 255);
     gfx_rrect_stroke(bx1 + 0.5f, by + 0.5f, bw - 1, bh - 1, 7.5f, 1.2f, p->sel == 1 ? cfill : C_CARD_EDGE, 255);
     draw_text_cy((int)(bx1 + bw * 0.5f), by + bh * 0.5f, br, UI_FS, C_TEXT, 255, 1);
@@ -7150,6 +7280,26 @@ int app_sim_screen(const char *name)
     if (!strcmp(name, "dev")) { Page p = {0}; p.kind = PAGE_ITEMS; p.cat = CAT_DEV; p.sel = 0; push_page(&p); return 1; }
     if (!strcmp(name, "user")) { Page p = {0}; p.kind = PAGE_ITEMS; p.cat = CAT_USER; p.sel = 0; push_page(&p); return 1; }
     if (!strcmp(name, "userinfo")) { open_info(INFO_USER, now); return 1; }
+    if (!strcmp(name, "userrename")) {
+        Page p = {0}; p.kind = PAGE_ITEMS; p.cat = CAT_USER; p.sel = 1; push_page(&p);
+        char user[64], host[128]; sys_account_info(user, sizeof(user), host, sizeof(host));
+        open_text(TXT_USER_NAME, L("修改用户名", "Change Username"), L("新用户名", "New username"), user,
+                  L("小写字母开头，可含 a-z 0-9 _ -，最长 32 位；确认后自动重启",
+                    "Start with a-z; a-z 0-9 _ -; max 32; reboots after confirm"), now);
+        return 1;
+    }
+    if (!strcmp(name, "userpass")) {
+        Page p = {0}; p.kind = PAGE_ITEMS; p.cat = CAT_USER; p.sel = 2; push_page(&p);
+        open_text(TXT_USER_PASS, L("修改密码", "Change Password"), L("新密码", "New password"), "",
+                  L("输入新密码（至少 1 位，支持字母数字符号）", "Enter new password (at least 1 char)"), now);
+        return 1;
+    }
+    if (!strcmp(name, "userconfirm")) {
+        Page p = {0}; p.kind = PAGE_ITEMS; p.cat = CAT_USER; p.sel = 1; push_page(&p);
+        snprintf(g_pending_new_user, sizeof(g_pending_new_user), "newuser");
+        open_confirm(CA_USER_RENAME);
+        return 1;
+    }
     if (!strcmp(name, "adb")) { open_info(INFO_ADB, now); return 1; }
     if (!strcmp(name, "confirmtime")) { open_time_set(now); open_confirm(CA_TIME); return 1; }
     if (!strcmp(name, "lang")) {

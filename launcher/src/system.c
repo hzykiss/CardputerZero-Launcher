@@ -20,6 +20,10 @@
 #include <time.h>
 #include <unistd.h>
 
+#ifndef ZERO_VERSION
+#define ZERO_VERSION "dev"
+#endif
+
 int g_sim = 0;
 void (*sys_present_cb)(void) = NULL;
 void (*sys_drain_input_cb)(void) = NULL;
@@ -44,6 +48,7 @@ static int sim_adb_enabled = 0;
 static long sim_time_off = 0;
 static int sim_wifi_scan_gen = 0;
 static int sim_wifi_removed = 0; /* bitmask of saved sim networks forgotten */
+static char sim_user[64] = "hzy";
 
 void sys_set_root(const char *root)
 {
@@ -217,6 +222,128 @@ static int run_cmd_timeout(char *const argv[], char *out, size_t cap, int *exit_
     return 0;
 }
 
+/* Like run_cmd_timeout(), but feeds a small stdin payload to the child
+ * (used for chpasswd; the payload is never put on a command line). */
+static int run_cmd_input_timeout(char *const argv[], const char *input, char *out, size_t cap,
+                                 int *exit_code, int timeout_ms)
+{
+    if (out && cap) out[0] = 0;
+    if (exit_code) *exit_code = -1;
+    if (g_sim) return -1;
+    if (timeout_ms <= 0) timeout_ms = 4000;
+    int ip[2] = { -1, -1 };
+    if (input && *input) {
+        if (pipe(ip) != 0) return -1;
+    }
+    int pfd[2];
+    if (pipe(pfd) != 0) {
+        if (ip[0] >= 0) { close(ip[0]); close(ip[1]); }
+        return -1;
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(pfd[0]); close(pfd[1]);
+        if (ip[0] >= 0) { close(ip[0]); close(ip[1]); }
+        return -1;
+    }
+    if (pid == 0) {
+        setpgid(0, 0);
+        close(pfd[0]);
+        dup2(pfd[1], STDOUT_FILENO);
+        close(pfd[1]);
+        if (ip[0] >= 0) {
+            close(ip[1]);
+            dup2(ip[0], STDIN_FILENO);
+            if (ip[0] > 2) close(ip[0]);
+        } else {
+            int dn = open("/dev/null", O_RDONLY);
+            if (dn >= 0) { dup2(dn, STDIN_FILENO); if (dn > 2) close(dn); }
+        }
+        int dnw = open("/dev/null", O_WRONLY);
+        if (dnw >= 0) { dup2(dnw, STDERR_FILENO); if (dnw > 2) close(dnw); }
+        setenv("LC_ALL", "C", 1);
+        execvp(argv[0], argv);
+        _exit(127);
+    }
+    close(pfd[1]);
+    if (ip[0] >= 0) {
+        close(ip[0]);
+        struct sigaction old, ign;
+        memset(&ign, 0, sizeof(ign));
+        sigaction(SIGPIPE, NULL, &old);
+        ign = old;
+        ign.sa_handler = SIG_IGN;
+        sigemptyset(&ign.sa_mask);
+        sigaction(SIGPIPE, &ign, NULL);
+        const char *q = input;
+        size_t left = strlen(input);
+        while (left > 0) {
+            ssize_t w = write(ip[1], q, left);
+            if (w > 0) { q += w; left -= (size_t)w; }
+            else if (w < 0 && errno == EINTR) continue;
+            else break;
+        }
+        sigaction(SIGPIPE, &old, NULL);
+        close(ip[1]);
+    }
+    int fl = fcntl(pfd[0], F_GETFL, 0);
+    if (fl >= 0) fcntl(pfd[0], F_SETFL, fl | O_NONBLOCK);
+    size_t len = 0;
+    char tmp[512];
+    int eof = 0, st = 0, done = 0, timed_out = 0;
+    long long deadline = mono_ms() + timeout_ms;
+    while (!done) {
+        if (!eof) {
+            for (;;) {
+                ssize_t n = read(pfd[0], tmp, sizeof(tmp));
+                if (n > 0) {
+                    if (out && cap > 1) {
+                        size_t room = cap - 1 - len;
+                        size_t cpy = (size_t)n < room ? (size_t)n : room;
+                        memcpy(out + len, tmp, cpy);
+                        len += cpy;
+                        out[len] = 0;
+                    }
+                } else if (n == 0) { eof = 1; break; }
+                else if (errno == EINTR) continue;
+                else if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+                else { eof = 1; break; }
+            }
+        }
+        pid_t w = waitpid(pid, &st, WNOHANG);
+        if (w == pid) { done = 1; break; }
+        if (w < 0 && errno != EINTR) { done = 1; break; }
+        if (mono_ms() >= deadline) {
+            timed_out = 1;
+            kill(-pid, SIGKILL);
+            kill(pid, SIGKILL);
+            while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+            done = 1;
+            break;
+        }
+        usleep(5000);
+    }
+    if (!eof) {
+        for (;;) {
+            ssize_t n = read(pfd[0], tmp, sizeof(tmp));
+            if (n > 0 && out && cap > 1) {
+                size_t room = cap - 1 - len;
+                size_t cpy = (size_t)n < room ? (size_t)n : room;
+                memcpy(out + len, tmp, cpy);
+                len += cpy;
+                out[len] = 0;
+            } else if (n <= 0) break;
+        }
+    }
+    close(pfd[0]);
+    int rc = -1;
+    if (timed_out) rc = 124;
+    else if (WIFEXITED(st)) rc = WEXITSTATUS(st);
+    else if (WIFSIGNALED(st)) rc = 128 + WTERMSIG(st);
+    if (exit_code) *exit_code = rc;
+    return 0;
+}
+
 static int run_cmd(char *const argv[], char *out, size_t cap, int *exit_code)
 {
     return run_cmd_timeout(argv, out, cap, exit_code, 4000);
@@ -247,6 +374,38 @@ static int priv_ok(char *const argv[])
     for (int i = 0; argv[i] && k < 15; i++) args[k++] = argv[i];
     args[k] = NULL;
     return cmd_ok(args);
+}
+
+static int priv_capture(char *const argv[], const char *input, char *out, size_t cap,
+                        int *exit_code, int timeout_ms)
+{
+    char *args[18];
+    int k = 0;
+    args[k++] = "sudo";
+    args[k++] = "-n";
+    args[k++] = "/usr/local/bin/zero-priv";
+    for (int i = 0; argv[i] && k < 17; i++) args[k++] = argv[i];
+    args[k] = NULL;
+    return run_cmd_input_timeout(args, input, out, cap, exit_code, timeout_ms);
+}
+
+static void helper_message(const char *out, char *msg, size_t msg_n, const char *fallback)
+{
+    if (!msg || !msg_n) return;
+    const char *p = out ? out : "";
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    size_t n = 0;
+    while (p[n] && p[n] != '\n' && p[n] != '\r' && n + 1 < msg_n) n++;
+    while (n > 0 && (p[n - 1] == ' ' || p[n - 1] == '\t')) n--;
+    if (n > 0) memcpy(msg, p, n);
+    msg[n] = 0;
+    if (n == 0 && fallback) snprintf(msg, msg_n, "%s", fallback);
+}
+
+static void wipe_secret(char *p, size_t n)
+{
+    volatile char *v = (volatile char *)p;
+    while (n--) *v++ = 0;
 }
 
 /* ---------------- config ---------------- */
@@ -1348,7 +1507,7 @@ void sys_account_info(char *user, size_t un, char *host, size_t hn)
     if (user && un) user[0] = 0;
     if (host && hn) host[0] = 0;
     if (g_sim) {
-        if (user && un) snprintf(user, un, "hzy");
+        if (user && un) snprintf(user, un, "%s", sim_user);
         if (host && hn) snprintf(host, hn, "M5StackZero");
         return;
     }
@@ -1609,6 +1768,7 @@ int sys_diag_export(char *path, size_t pn, const char *extra)
     struct tm tm;
     localtime_r(&t, &tm);
     off += snprintf(body + off, sizeof(body) - (size_t)off, "Cardputer Zero Launcher diagnostics\n");
+    off += snprintf(body + off, sizeof(body) - (size_t)off, "launcher=%s\n", ZERO_VERSION);
     off += snprintf(body + off, sizeof(body) - (size_t)off, "time=%04d-%02d-%02d %02d:%02d:%02d\n",
                     tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
     char boot[256];
@@ -1655,4 +1815,56 @@ int sys_ssh_known_hosts_clear(void)
     snprintf(p, sizeof(p), "%s/.ssh/known_hosts.old", sys_home());
     unlink(p);
     return 0;
+}
+
+int sys_user_rename(const char *new_name, char *msg, size_t msg_n)
+{
+    if (msg && msg_n) msg[0] = 0;
+    if (!new_name || !*new_name) {
+        if (msg && msg_n) snprintf(msg, msg_n, "New username is empty");
+        return -1;
+    }
+    if (g_sim) {
+        snprintf(sim_user, sizeof(sim_user), "%s", new_name);
+        return 0;
+    }
+    char out[512] = "";
+    int ec = -1;
+    char *args[] = { "user-rename", (char *)new_name, NULL };
+    if (priv_capture(args, NULL, out, sizeof(out), &ec, 8000) < 0) {
+        if (msg && msg_n) snprintf(msg, msg_n, "Cannot start privileged helper");
+        return -1;
+    }
+    if (ec == 0) return 0;
+    helper_message(out, msg, msg_n, "Failed to start username change (see journal)");
+    return ec > 0 ? ec : -1;
+}
+
+int sys_user_set_password(const char *password, char *msg, size_t msg_n)
+{
+    if (msg && msg_n) msg[0] = 0;
+    if (!password || !*password) {
+        if (msg && msg_n) snprintf(msg, msg_n, "Password cannot be empty");
+        return -1;
+    }
+    size_t plen = strlen(password);
+    if (plen > 127 || strchr(password, ':') || strchr(password, '\n') || strchr(password, '\r')) {
+        if (msg && msg_n) snprintf(msg, msg_n, "Invalid password");
+        return -1;
+    }
+    if (g_sim) return 0;
+    char input[160];
+    snprintf(input, sizeof(input), "%s\n", password);
+    char out[512] = "";
+    int ec = -1;
+    char *args[] = { "user-passwd", NULL };
+    int r = priv_capture(args, input, out, sizeof(out), &ec, 15000);
+    wipe_secret(input, sizeof(input));
+    if (r < 0) {
+        if (msg && msg_n) snprintf(msg, msg_n, "Cannot start privileged helper");
+        return -1;
+    }
+    if (ec == 0) return 0;
+    helper_message(out, msg, msg_n, "Password change failed");
+    return ec > 0 ? ec : -1;
 }

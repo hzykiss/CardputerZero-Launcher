@@ -7,15 +7,31 @@ CC      ?= cc
 CROSS   ?= aarch64-linux-gnu-
 SRC     := src/gfx.c src/system.c src/app.c src/main.c src/lunar.c src/audio.c src/term.c
 HDRS    := src/app.h src/gfx.h src/system.h src/lunar.h src/audio.h src/term.h
+GIT_COUNT := $(shell git rev-list --count HEAD 2>/dev/null)
+ifeq ($(strip $(GIT_COUNT)),)
+GIT_COUNT := 0
+endif
+GIT_SHA := $(shell git rev-parse --short=8 HEAD 2>/dev/null)
+GIT_DIRTY := $(shell test -n "$$(git status --porcelain 2>/dev/null)" && echo 1)
+BUILD_STAMP := $(shell date -u +%Y.%m.%d.%H%M%S)
+ifeq ($(strip $(GIT_DIRTY)),1)
+APP_VERSION ?= $(BUILD_STAMP).r$(GIT_COUNT)-dirty
+else
+APP_VERSION ?= $(BUILD_STAMP).r$(GIT_COUNT)+$(if $(strip $(GIT_SHA)),$(GIT_SHA),nogit)
+endif
+
 CFLAGS  ?= -O2 -std=gnu11 -Wall -Wextra -Wno-unused-parameter
-CFLAGS  += -Isrc -Ithird_party
+CFLAGS  += -Isrc -Ithird_party -DZERO_VERSION='"$(APP_VERSION)"'
 LDLIBS  += -lm -ldl -lpthread
 
 HOST_BIN := build/launcher-host
 DEV_BIN  := build/zero-launcher
-SHOTS    := home lock cats cats_sys screen darktime sound wifi wifilist wifipass bt btlist btscan ext battery datetime timeinfo timeset system storage about device lang font confirm text ethinfo speaker drawer drawer2 bar bar_wifi bar_power bar_clock quick_bright quick_vol quick_wifi quick_bt quick_batt quick_power quick_clock menu dev user userinfo adb confirmtime launcher launcher_off bar_settings bar_edit bar_custom bar_nozero cli python move lp ssh ipinfo snake tank nerd help osd wifi_off wifisaved
+SHOTS    := home lock cats cats_sys screen darktime sound wifi wifilist wifipass bt btlist btscan ext battery datetime timeinfo timeset system storage about device lang font confirm text ethinfo speaker drawer drawer2 bar bar_wifi bar_power bar_clock quick_bright quick_vol quick_wifi quick_bt quick_batt quick_power quick_clock menu dev user userinfo adb confirmtime launcher launcher_off bar_settings bar_edit bar_custom bar_nozero cli python move lp ssh ipinfo snake tank nerd help osd wifi_off wifisaved userrename userpass userconfirm
 
-.PHONY: all host device clean shots font-check
+.PHONY: all host device clean shots font-check version
+
+version:
+	@echo "$(APP_VERSION)"
 
 all: host
 

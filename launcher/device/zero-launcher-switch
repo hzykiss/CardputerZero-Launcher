@@ -75,7 +75,14 @@ def main():
     if not procs(LAUNCHER):
         try:
             env = os.environ.copy()
-            env.setdefault("HOME", "/home/hzy")
+            home = env.get("HOME") or os.path.expanduser("~")
+            if not home or home == "~":
+                try:
+                    import pwd
+                    home = pwd.getpwuid(os.getuid()).pw_dir
+                except Exception:
+                    home = "/"
+            env["HOME"] = home
             with open(os.devnull, "rb") as dn_in, open(os.devnull, "wb") as dn_out:
                 subprocess.Popen(
                     [LAUNCHER],
@@ -83,7 +90,7 @@ def main():
                     stdout=dn_out,
                     stderr=dn_out,
                     env=env,
-                    cwd="/home/hzy",
+                    cwd=home,
                     start_new_session=True,
                     close_fds=True,
                 )

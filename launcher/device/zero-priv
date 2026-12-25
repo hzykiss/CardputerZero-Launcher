@@ -1,11 +1,21 @@
 #!/usr/bin/python3
 """Privileged helper for the Cardputer Zero launcher (whitelisted operations only)."""
+import glob
+import grp
 import os
+import pwd
 import re
+import shutil
+import stat
 import struct
 import subprocess
 import sys
 import time
+
+USER_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+PENDING_FILE = "/run/zero-user-rename.json"
+LOG_FILE = "/var/log/zero-user-rename.log"
+BACKUP_ROOT = "/var/lib/zero-launcher"
 
 
 def run(*args):
@@ -13,6 +23,555 @@ def run(*args):
         return subprocess.call(list(args))
     except Exception:
         return 127
+
+
+def log(msg):
+    line = time.strftime("%Y-%m-%d %H:%M:%S ") + msg
+    print(line, flush=True)
+    try:
+        with open(LOG_FILE, "a") as f:
+            f.write(line + "\n")
+    except Exception:
+        pass
+
+
+def fail(msg):
+    print(msg, flush=True)
+    return 1
+
+
+def invoking_user():
+    name = os.environ.get("SUDO_USER", "")
+    if not name:
+        return None
+    try:
+        pw = pwd.getpwnam(name)
+    except KeyError:
+        return None
+    if pw.pw_uid == 0 or pw.pw_uid < 1000 or pw.pw_uid >= 60000:
+        return None
+    return name
+
+
+def invoking_home():
+    name = os.environ.get("SUDO_USER", "")
+    if name:
+        try:
+            return pwd.getpwnam(name).pw_dir.rstrip("/") + "/"
+        except KeyError:
+            pass
+    return "/home/cardputer/"
+
+
+def validate_rename(old, new):
+    if not old or not USER_RE.match(old):
+        return "Invalid current username"
+    if not new or not USER_RE.match(new):
+        return "Username must start with a-z and use only a-z 0-9 _ - (max 32)"
+    if old == new:
+        return "New username is the same as current"
+    try:
+        oldpw = pwd.getpwnam(old)
+    except KeyError:
+        return "Current user not found"
+    if oldpw.pw_uid == 0 or oldpw.pw_uid < 1000 or oldpw.pw_uid >= 60000:
+        return "Refusing to rename a system account"
+    try:
+        pwd.getpwnam(new)
+        return "Username already exists"
+    except KeyError:
+        pass
+    try:
+        grp.getgrnam(new)
+        return "Group name already exists"
+    except KeyError:
+        pass
+    old_home = oldpw.pw_dir.rstrip("/")
+    if not old_home or os.path.basename(old_home) != old or not os.path.isdir(old_home):
+        return "Unsupported home directory layout"
+    new_home = os.path.join(os.path.dirname(old_home), new)
+    if os.path.lexists(new_home):
+        return "Target home directory already exists"
+    return None
+
+
+def private_group_name(old, oldpw):
+    try:
+        g = grp.getgrnam(old)
+    except KeyError:
+        return None
+    if g.gr_gid != oldpw.pw_gid or g.gr_mem:
+        return None
+    try:
+        with open("/etc/passwd", "r") as f:
+            for line in f:
+                parts = line.strip().split(":")
+                if len(parts) >= 4 and parts[0] != old and int(parts[3]) == oldpw.pw_gid:
+                    return None
+    except Exception:
+        return None
+    return old
+
+
+def backup_copy(path, backup_dir, restore_map):
+    if path in restore_map or not os.path.isfile(path) or os.path.islink(path):
+        return
+    dst = os.path.join(backup_dir, path.lstrip("/"))
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    shutil.copy2(path, dst)
+    restore_map[path] = dst
+
+
+def rewrite_text(path, transform, backup_dir, restore_map):
+    if not os.path.isfile(path) or os.path.islink(path):
+        return
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            text = f.read()
+    except Exception:
+        return
+    new_text = transform(text)
+    if new_text == text:
+        return
+    backup_copy(path, backup_dir, restore_map)
+    st = os.stat(path)
+    tmp = path + ".zero-rename.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(new_text)
+        os.chmod(tmp, stat.S_IMODE(st.st_mode))
+        try:
+            os.chown(tmp, st.st_uid, st.st_gid)
+        except Exception:
+            pass
+        os.replace(tmp, path)
+    finally:
+        try:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+        except Exception:
+            pass
+
+
+def system_targets():
+    paths = []
+    patterns = [
+        "/etc/systemd/system/getty@*.service.d/*.conf",
+        "/etc/lightdm/lightdm.conf",
+        "/etc/lightdm/lightdm.conf.*",
+        "/etc/lightdm/lightdm.conf.d/*.conf",
+        "/etc/subuid",
+        "/etc/subgid",
+        "/etc/sudoers",
+        "/etc/sudoers.d/*",
+        "/etc/NetworkManager/system-connections/*",
+        "/etc/ssh/sshd_config",
+        "/etc/ssh/sshd_config.d/*.conf",
+        "/etc/crontab",
+        "/etc/cron.d/*",
+        "/usr/local/bin/zero-launcher-switch",
+        "/usr/local/bin/zero-priv",
+    ]
+    for pat in patterns:
+        try:
+            for p in glob.glob(pat):
+                if p not in paths and not p.endswith("~"):
+                    paths.append(p)
+        except Exception:
+            pass
+    return paths
+
+
+def transform_system(path, text, old, new, group_renamed):
+    if "/getty@" in path:
+        text = re.sub(r"(--autologin\s+)" + re.escape(old) + r"(?=\s|$)", r"\g<1>" + new, text)
+        text = re.sub(r"(?m)^(\s*User=)\s*" + re.escape(old) + r"\s*$", r"\g<1>" + new, text)
+        if group_renamed:
+            text = re.sub(r"(?m)^(\s*Group=)\s*" + re.escape(old) + r"\s*$", r"\g<1>" + new, text)
+        return text
+    if "/lightdm/" in path:
+        text = re.sub(r"(?m)^(\s*autologin-user\s*=\s*)" + re.escape(old) + r"\s*$", r"\g<1>" + new, text)
+        text = text.replace("/home/" + old, "/home/" + new)
+        return text
+    if "/sudoers" in path:
+        return re.sub(r"(?<![A-Za-z0-9_-])" + re.escape(old) + r"(?![A-Za-z0-9_-])", new, text)
+    if path in ("/etc/subuid", "/etc/subgid"):
+        return re.sub(r"(?m)^" + re.escape(old) + r":", new + ":", text)
+    if "/NetworkManager/" in path:
+        text = text.replace("/home/" + old, "/home/" + new)
+        text = re.sub(r"(user:)" + re.escape(old) + r"(?=[,:;\s]|$)", r"\g<1>" + new, text)
+        text = re.sub(r"(permissions=)" + re.escape(old) + r"(?=[,;:\s]|$)", r"\g<1>" + new, text)
+        return text
+    if path.endswith("zero-launcher-switch") or path.endswith("zero-priv"):
+        return text.replace("/home/" + old, "/home/" + new)
+    if path.startswith("/etc/ssh/") or path.startswith("/etc/cron") or path == "/etc/crontab":
+        return re.sub(r"(?<![A-Za-z0-9_-])" + re.escape(old) + r"(?![A-Za-z0-9_-])", new, text)
+    return text
+
+
+def home_summary(value):
+    home = value.rstrip("/")
+    return home, os.path.dirname(home), os.path.basename(home)
+
+
+def update_home_paths(home, old, new, backup_dir, restore_map):
+    old_path = "/home/" + old
+    new_path = "/home/" + new
+    roots = [
+        os.path.join(home, ".config"),
+        os.path.join(home, ".local/share/applications"),
+        os.path.join(home, ".local/share/cardputerzero-appstore"),
+        os.path.join(home, ".local/bin"),
+    ]
+    allowed_ext = (".json", ".desktop", ".conf", ".service", ".sh", ".py", ".zsh",
+                   ".zprofile", ".zshrc", ".bashrc", ".profile", ".ini", ".txt")
+    skip_dirs = {".git", "node_modules", ".cache", "Trash"}
+    extra_files = [
+        os.path.join(home, ".zprofile"),
+        os.path.join(home, ".zshrc"),
+        os.path.join(home, ".bashrc"),
+        os.path.join(home, ".bash_profile"),
+        os.path.join(home, ".profile"),
+        os.path.join(home, ".xprofile"),
+        os.path.join(home, ".xsessionrc"),
+        os.path.join(home, ".pam_environment"),
+        os.path.join(home, ".ssh/config"),
+    ]
+    for path in extra_files:
+        if not os.path.isfile(path) or os.path.islink(path):
+            continue
+        try:
+            if os.path.getsize(path) > 512 * 1024:
+                continue
+            with open(path, "r", encoding="utf-8") as f:
+                text = f.read()
+        except Exception:
+            continue
+        if old_path not in text:
+            continue
+        backup_copy(path, backup_dir, restore_map)
+        try:
+            st = os.stat(path)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text.replace(old_path, new_path))
+            os.chmod(path, stat.S_IMODE(st.st_mode))
+            try:
+                os.chown(path, st.st_uid, st.st_gid)
+            except Exception:
+                pass
+        except Exception as e:
+            log("home root path update failed for %s: %s" % (path, e))
+    for root in roots:
+        if not os.path.isdir(root):
+            continue
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [d for d in dirnames if d not in skip_dirs]
+            for name in filenames:
+                path = os.path.join(dirpath, name)
+                if not name.endswith(allowed_ext) and "cardputerzero-appstore" not in path:
+                    continue
+                try:
+                    if os.path.islink(path) or os.path.getsize(path) > 512 * 1024:
+                        continue
+                    with open(path, "r", encoding="utf-8") as f:
+                        text = f.read()
+                except Exception:
+                    continue
+                if old_path not in text:
+                    continue
+                backup_copy(path, backup_dir, restore_map)
+                try:
+                    st = os.stat(path)
+                    with open(path, "w", encoding="utf-8") as f:
+                        f.write(text.replace(old_path, new_path))
+                    os.chmod(path, stat.S_IMODE(st.st_mode))
+                    try:
+                        os.chown(path, st.st_uid, st.st_gid)
+                    except Exception:
+                        pass
+                except Exception as e:
+                    log("home path update failed for %s: %s" % (path, e))
+
+
+def uid_processes(uid):
+    procs = []
+    try:
+        names = os.listdir("/proc")
+    except Exception:
+        return procs
+    for name in names:
+        if not name.isdigit():
+            continue
+        try:
+            with open("/proc/%s/status" % name, "r") as f:
+                for line in f:
+                    if line.startswith("Uid:"):
+                        parts = line.split()
+                        if len(parts) >= 2 and int(parts[1]) == uid:
+                            procs.append(int(name))
+                        break
+        except Exception:
+            pass
+    return procs
+
+
+def stop_user(old, uid):
+    run("/usr/bin/systemctl", "stop", "getty@tty1")
+    run("/usr/bin/loginctl", "terminate-user", old)
+    start = time.time()
+    sent_term = sent_kill = False
+    while time.time() - start < 7.0:
+        procs = uid_processes(uid)
+        if not procs:
+            return True
+        elapsed = time.time() - start
+        if not sent_term and elapsed >= 2.0:
+            run("/usr/bin/pkill", "-TERM", "-u", str(uid))
+            sent_term = True
+        if not sent_kill and elapsed >= 4.0:
+            run("/usr/bin/pkill", "-KILL", "-u", str(uid))
+            sent_kill = True
+        time.sleep(0.2)
+    return not uid_processes(uid)
+
+
+def move_path(old_path, new_path, moved):
+    if not os.path.lexists(old_path):
+        return
+    if os.path.lexists(new_path):
+        raise RuntimeError("Target exists: " + new_path)
+    os.makedirs(os.path.dirname(new_path), exist_ok=True)
+    os.rename(old_path, new_path)
+    moved.append((old_path, new_path))
+
+
+def apply_rename(old, new):
+    err = validate_rename(old, new)
+    if err:
+        log("Refusing rename %s -> %s: %s" % (old, new, err))
+        return 1
+    oldpw = pwd.getpwnam(old)
+    uid, gid = oldpw.pw_uid, oldpw.pw_gid
+    old_home, home_parent, _ = home_summary(oldpw.pw_dir)
+    new_home = os.path.join(home_parent, new)
+    group_rename = private_group_name(old, oldpw)
+    backup_dir = os.path.join(BACKUP_ROOT, "user-rename-" + time.strftime("%Y%m%d-%H%M%S"))
+    try:
+        os.makedirs(backup_dir, mode=0o700, exist_ok=True)
+    except Exception as e:
+        log("Cannot create backup dir: %s" % e)
+        return 1
+
+    restore_map = {}
+    moved_paths = []
+    user_now = old
+    group_now = old
+    home_moved = False
+    stopped = False
+    try:
+        log("Starting rename %s (uid=%d) -> %s, home %s -> %s, group_rename=%s" %
+            (old, uid, new, old_home, new_home, group_rename))
+        for f in ("/etc/passwd", "/etc/group", "/etc/shadow", "/etc/gshadow"):
+            if os.path.isfile(f):
+                backup_copy(f, backup_dir, {})
+        # stop_user() stops getty first; remember that it was touched even
+        # if some process could not be killed, so rollback always restores it.
+        stopped = True
+        if not stop_user(old, uid):
+            raise RuntimeError("Could not stop all processes of user " + old)
+
+        r = run("/usr/sbin/usermod", "-l", new, old)
+        if r != 0:
+            raise RuntimeError("usermod -l failed (%d)" % r)
+        user_now = new
+
+        if group_rename:
+            r = run("/usr/sbin/groupmod", "-n", new, old)
+            if r != 0:
+                raise RuntimeError("groupmod -n failed (%d)" % r)
+            group_now = new
+
+        r = run("/usr/sbin/usermod", "-d", new_home, "-m", new)
+        if r != 0:
+            raise RuntimeError("usermod -d -m failed (%d)" % r)
+        home_moved = True
+        try:
+            st = os.stat(new_home)
+            if st.st_uid != uid or st.st_gid != gid:
+                os.chown(new_home, uid, gid)
+        except Exception as e:
+            log("Home ownership check warning: %s" % e)
+
+        state_pairs = [
+            ("/var/lib/lightdm/data/" + old, "/var/lib/lightdm/data/" + new),
+            ("/var/mail/" + old, "/var/mail/" + new),
+            ("/var/spool/cron/crontabs/" + old, "/var/spool/cron/crontabs/" + new),
+            ("/var/lib/AccountsService/users/" + old, "/var/lib/AccountsService/users/" + new),
+            ("/var/lib/AccountsService/icons/" + old, "/var/lib/AccountsService/icons/" + new),
+            ("/var/lib/systemd/linger/" + old, "/var/lib/systemd/linger/" + new),
+        ]
+        for a, b in state_pairs:
+            move_path(a, b, moved_paths)
+
+        for path in system_targets():
+            rewrite_text(path, lambda t, p=path: transform_system(p, t, old, new, bool(group_rename)),
+                         backup_dir, restore_map)
+        update_home_paths(new_home, old, new, backup_dir, restore_map)
+
+        if os.path.exists("/etc/sudoers"):
+            r = subprocess.run(["/usr/sbin/visudo", "-cf", "/etc/sudoers"],
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            if r.returncode != 0:
+                raise RuntimeError("visudo failed: " + ((r.stderr or r.stdout or "").strip()))
+        run("/usr/bin/systemctl", "daemon-reload")
+
+        p2 = pwd.getpwnam(new)
+        if p2.pw_uid != uid or p2.pw_dir.rstrip("/") != new_home:
+            raise RuntimeError("Post-rename passwd verification failed")
+        try:
+            pwd.getpwnam(old)
+            raise RuntimeError("Old username still exists")
+        except KeyError:
+            pass
+        if group_rename:
+            g2 = grp.getgrnam(new)
+            if g2.gr_gid != gid:
+                raise RuntimeError("Post-rename group verification failed")
+        if not os.path.isdir(new_home) or os.path.lexists(old_home):
+            raise RuntimeError("Post-rename home verification failed")
+
+        log("Rename %s -> %s succeeded; rebooting" % (old, new))
+        run("/usr/bin/systemctl", "--no-block", "reboot")
+        return 0
+    except Exception as e:
+        log("Rename failed: %s; starting rollback" % e)
+        try:
+            # Restore config/home files while paths still exist at current location.
+            for path, backup in restore_map.items():
+                try:
+                    if os.path.exists(path):
+                        shutil.copy2(backup, path)
+                except Exception as e2:
+                    log("rollback restore %s failed: %s" % (path, e2))
+            for a, b in reversed(moved_paths):
+                try:
+                    if os.path.lexists(b) and not os.path.lexists(a):
+                        os.rename(b, a)
+                except Exception as e2:
+                    log("rollback move %s failed: %s" % (b, e2))
+            if user_now == new and (home_moved or os.path.exists(new_home)):
+                r = run("/usr/sbin/usermod", "-d", old_home, "-m", new)
+                if r != 0:
+                    log("rollback home move failed (%d)" % r)
+            if group_now == new:
+                r = run("/usr/sbin/groupmod", "-n", old, new)
+                if r != 0:
+                    log("rollback groupmod failed (%d)" % r)
+            if user_now == new:
+                r = run("/usr/sbin/usermod", "-l", old, new)
+                if r != 0:
+                    log("rollback usermod -l failed (%d)" % r)
+            run("/usr/bin/systemctl", "daemon-reload")
+            log("Rollback finished for %s -> %s" % (old, new))
+        except Exception as e2:
+            log("Rollback error: %s" % e2)
+        if stopped:
+            run("/usr/bin/systemctl", "start", "getty@tty1")
+        return 1
+    finally:
+        try:
+            os.unlink(PENDING_FILE)
+        except Exception:
+            pass
+
+
+def cmd_user_rename(new):
+    old = invoking_user()
+    if not old:
+        return fail("Cannot determine invoking account")
+    err = validate_rename(old, new)
+    if err:
+        return fail(err)
+    if os.path.exists(PENDING_FILE):
+        return fail("A username change is already pending")
+    try:
+        fd = os.open(PENDING_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(old + "\n" + new + "\n")
+    except FileExistsError:
+        return fail("A username change is already pending")
+    except Exception as e:
+        return fail("Cannot write pending rename: %s" % e)
+    unit = "zero-user-rename-" + str(int(time.time()))
+    cmd = [
+        "/usr/bin/systemd-run", "--unit=" + unit, "--collect", "--quiet", "--no-block",
+        "--property=Type=oneshot", "--property=TimeoutStartSec=300",
+        "--property=StandardOutput=journal", "--property=StandardError=journal",
+        "/usr/local/bin/zero-priv", "__user-rename-worker",
+    ]
+    try:
+        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if r.returncode != 0:
+            msg = (r.stdout or "").strip()
+            try:
+                os.unlink(PENDING_FILE)
+            except Exception:
+                pass
+            return fail(msg or "Failed to schedule username change")
+    except Exception as e:
+        try:
+            os.unlink(PENDING_FILE)
+        except Exception:
+            pass
+        return fail("Failed to schedule username change: %s" % e)
+    print("username change scheduled", flush=True)
+    return 0
+
+
+def cmd_user_rename_worker():
+    if os.geteuid() != 0:
+        return 1
+    try:
+        with open(PENDING_FILE, "r") as f:
+            lines = f.read().splitlines()
+        if len(lines) < 2:
+            raise RuntimeError("invalid pending rename")
+        return apply_rename(lines[0], lines[1])
+    except Exception as e:
+        log("Worker cannot read pending rename: %s" % e)
+        return 1
+
+
+def cmd_user_passwd():
+    user = invoking_user()
+    if not user:
+        return fail("Cannot determine invoking account")
+    try:
+        raw = sys.stdin.buffer.read(1024)
+    except Exception:
+        return fail("Cannot read password")
+    if raw.endswith(b"\n"):
+        raw = raw[:-1]
+    if raw.endswith(b"\r"):
+        raw = raw[:-1]
+    if not raw or len(raw) > 127:
+        return fail("Password must be 1..127 characters")
+    if b"\n" in raw or b"\r" in raw or b":" in raw or b"\0" in raw:
+        return fail("Password cannot contain colon or newline")
+    try:
+        payload = user.encode("utf-8") + b":" + raw + b"\n"
+    except Exception:
+        return fail("Invalid password")
+    try:
+        r = subprocess.run(["/usr/sbin/chpasswd"], input=payload,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except Exception as e:
+        return fail("Cannot run chpasswd: %s" % e)
+    if r.returncode != 0:
+        msg = (r.stderr or r.stdout or b"").decode("utf-8", "replace").strip()
+        return fail(msg or "Failed to update password")
+    print("password updated", flush=True)
+    return 0
 
 
 def main():
@@ -66,7 +625,8 @@ def main():
     if cmd == "app-remove" and len(sys.argv) == 3:
         path = os.path.realpath(sys.argv[2])
         allowed = ("/usr/share/applications/", "/usr/local/share/applications/",
-                   "/home/cardputer/.local/share/applications/", "/home/hzy/.local/share/applications/")
+                   "/home/cardputer/.local/share/applications/",
+                   invoking_home() + ".local/share/applications/")
         if not (path.endswith(".desktop") and path.startswith(allowed)):
             return 2
         try:
@@ -88,6 +648,12 @@ def main():
         except Exception:
             rc = 1
         return rc
+    if cmd == "user-rename" and len(sys.argv) == 3:
+        return cmd_user_rename(sys.argv[2])
+    if cmd == "__user-rename-worker" and len(sys.argv) == 2:
+        return cmd_user_rename_worker()
+    if cmd == "user-passwd" and len(sys.argv) == 2:
+        return cmd_user_passwd()
     if cmd == "reboot" and len(sys.argv) == 2:
         run("/usr/bin/systemctl", "reboot")
         return 0

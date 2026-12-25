@@ -79,7 +79,7 @@
 
 - 表单位置：主机、端口、用户、密钥文件四行，默认 `192.168.1.1` / `22` / `pi` / 空，保存在配置 `ssh_host`、`ssh_port`、`ssh_user`、`ssh_key`。
 - 多配置：内置 4 个配置槽（`~/.config/cardputer-zero/ssh_profiles.conf`）；`F2` 上一配置、`F3` 下一配置、`F4` 新建并保存当前表单，Tab 保存当前槽。密钥字段非空时连接自动加 `-i <密钥>`。
-- 上/下切换字段（主机/端口/用户/密钥四个字段都可用），左右只移动文本光标；**主机（IP）和端口字段保留 F/X/Z/C 方向别名**，用户和密钥字段中 F/X/Z/C 作为普通字母输入。退格删除光标前字符，Delete 删除光标处字符；Tab 校验并保存配置；OK 校验、保存并连接；Esc 退出（按 Esc 键，不再与退格冲突）；F1 切换帮助。
+- 上/下切换字段（主机/端口/用户/密钥四个字段都可用），左右只移动文本光标；**四个字段中 F/X/Z/C 都作为普通字母输入，只有真正的方向键才导航/移动光标**。退格删除光标前字符，Delete 删除光标处字符；Tab 校验并保存配置；OK 校验、保存并连接；Esc 退出（按 Esc 键，不再与退格冲突）；F1 切换帮助。
 - 校验规则与官方一致：主机必填、主机/用户不得以 `-` 开头或含空白、端口允许为空否则必须为 1..65535、密钥路径不得含空白/控制字符；连接参数为 `ssh -o StrictHostKeyChecking=no -o ConnectTimeout=20 [-i 密钥] [-p 端口] [用户@]主机`。
 
 ### IP 面板
@@ -116,6 +116,16 @@
 ### 诊断导出
 
 - 设置 → 系统 → **导出诊断信息**：生成 `~/zero-diag-<时间戳>.txt`，包含启动耗时、时区/NTP、电池电压/电流/温度/健康度、主机名/IP/内核版本、当前缩放/字体/主题及最近启动器日志；导出后在信息页显示路径。
+
+### 用户与密码
+
+- 设置 → 用户 → **账号信息**：显示当前用户名/主机名/UID 等信息。
+- **修改用户名**：输入新用户名（小写字母开头，仅 `a-z 0-9 _ -`，最长 32 位），确认后进入二次确认并提示设备将重启。后台 worker 会先停止该用户的全部进程，执行 `usermod -l`、必要时 `groupmod -n`、`usermod -d <新home> -m` 迁移主目录，迁移 LightDM/AccountsService/mail/systemd linger 等状态文件，重写 sudoers、getty/lightdm 自动登录、NetworkManager 连接与用户配置中的 `/home/旧名` 路径，校验通过后自动重启；任一步失败会回滚并恢复 getty 登录。数字 UID/GID 不变，文件属主保留。
+- **修改密码**：连续输入两次新密码，一致后通过 `zero-priv user-passwd` 调用 `/usr/sbin/chpasswd` 更新 `/etc/shadow`；密码不会出现在命令行或日志中。
+
+### 版本号
+
+- `make version` 打印当前构建版本；每次构建自动生成 `YYYY.MM.DD.HHMMSS.r<提交数>`（工作树有改动时附 `-dirty`，干净时附 `+<短SHA>`），不再固定为 1.0。关于页、诊断导出与 `--version` 显示同一版本。需要固定版本时可在命令行覆盖 `APP_VERSION=...`。
 
 ### 启动优化与日志
 
@@ -197,7 +207,7 @@ ssh_user=pi
 | `font` | 5/6/7 | 三款可选字体：`5` 像素字体 Pixel UI（160%）、`6` 像素等宽 Pixel Mono（120%，默认）、`7` Nerd 图标（`MesloLGS NF Regular.ttf`，130%，用于 zsh/Powerlevel10k 图标）；中文均由内置阿里巴巴普惠体回退，Nerd 行额外挂载 Meslo 作为图标回退 |
 | `theme` | 0/1 | 0 深色，1 浅色 |
 | `icon_style` | 0/1/2 | 原版彩色 / 单色线稿 / 主题强调色 |
-| `scale` | 100..300 | UI 缩放，步进 5（默认 120，与 Pixel Mono 默认搭配） |
+| `scale` | 100..300 | UI 缩放（默认 120，与 Pixel Mono 默认搭配）；单击左右 ±1%，按住自动重复时 ±5% |
 | `dark_time` | 0..6 | 自动熄屏超时索引，0 = 从不 |
 | `external_kb` | 0/1 | 外接键盘开关 |
 | `eth` | 0/1 | 以太网开关 |
@@ -328,6 +338,6 @@ ZERO_LAUNCHER_CFG=/tmp/conf ./build/launcher-host --screen bar_edit /tmp/bar_edi
    - `systemctl is-active fb_load.service` 应为 `inactive`，`cat /sys/class/graphics/fb0/blank` 应为 `0`。
    - 可通过 `/tmp/devshot.sh` 抓取 `/dev/fb0` 并转换 PNG 验证界面。
 
-`/usr/local/bin/zero-priv` 支持：Wi-Fi 射频开关、蓝牙电源开关、NTP/手动时间设置与时区、日志清理（clean-logs）、应用卸载（app-remove）、USB 安全卸载（umount-usb）、display-prepare（停止 fb_load、恢复 fb0 显示）、reboot/poweroff、ADB 状态与开关。设备上通过 `/etc/sudoers.d/zero-launcher` 允许 `hzy` 免密调用该 helper。
+`/usr/local/bin/zero-priv` 支持：Wi-Fi 射频开关、蓝牙电源开关、NTP/手动时间设置与时区、日志清理（clean-logs）、应用卸载（app-remove）、USB 安全卸载（umount-usb）、display-prepare（停止 fb_load、恢复 fb0 显示）、用户改名（user-rename / __user-rename-worker，由 systemd-run 后台执行并支持回滚）、修改密码（user-passwd，密码经 stdin 交给 chpasswd）、reboot/poweroff、ADB 状态与开关。设备上通过 `/etc/sudoers.d/zero-launcher` 允许 `hzy` 免密调用该 helper。
 
 注意：不要在测试时用 `pkill -f` 匹配包含当前 SSH 命令行的模式，以免误杀远程会话；优先按精确 PID 终止。

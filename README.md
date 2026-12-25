@@ -35,10 +35,18 @@ it is available at https://github.com/CardputerZero/launcher.
 
 ```sh
 cd launcher
+make version    # print the auto-generated build version
 make host       # build/launcher-host (host simulator)
 make device     # build/zero-launcher (aarch64 static binary)
 make shots      # render simulator screenshots to build/shots
 ```
+
+Each build embeds a timestamped version such as
+`2026.12.26.002407.r30-dirty` (timestamp + git commit count, with `-dirty`
+when the tree has changes or `+<short-sha>` when clean), so it changes on
+every rebuild and is not fixed at 1.0. About, diagnostics export and
+`./build/launcher-host --version` show the same string. Override with
+`APP_VERSION=...` if a fixed value is needed.
 
 Host simulator usage:
 
@@ -112,8 +120,8 @@ The device build uses `aarch64-linux-gnu-gcc -static` and requires the
   back; hold Esc for 3 seconds to close the terminal. After the shell/Python
   exits, press any key to return to the launcher. In the SSH page Up/Down
   selects Host / Port / User / Key and Left/Right moves the text cursor;
-  Host (IP) and Port keep the F/X/Z/C arrow-key aliases, while User and Key
-  take F/X/Z/C as literal letters. Backspace deletes before the cursor and Delete deletes at the
+  F/X/Z/C type literal letters in every SSH field (only real arrow keys
+  navigate). Backspace deletes before the cursor and Delete deletes at the
   cursor; F2/F3 switch profiles, F4 saves a new profile, Tab saves, OK
   connects, Esc goes back, F1 toggles help.
 - IP Panel: lists all IPv4 interfaces with address/prefix and UP/DOWN state,
@@ -140,6 +148,18 @@ The device build uses `aarch64-linux-gnu-gcc -static` and requires the
   the first frame is not blocked; device logs `[boot] display+input ready`,
   `[boot] app_init done` and `[boot] first frame` timings to stderr /
   `/tmp/zero-launcher.log`.
+- Settings → User: account info, Change Username and Change Password. Password
+  change asks for the new password twice and updates it via the privileged
+  helper (`chpasswd`). Username change validates the name, confirms with a
+  reboot warning, then runs a transactional worker that stops the user's
+  processes, runs `usermod`/`groupmod`, migrates the home directory and
+  account state (LightDM, AccountsService, mail, systemd linger), rewrites
+  sudoers, autologin, NetworkManager keyfiles and home paths, and rolls back
+  on any failed step before rebooting. The account's numeric UID/GID and file
+  ownership are preserved.
+- Build version: `make version` prints the auto-generated build stamp
+  (`YYYY.MM.DD.HHMMSS.r<git-count>` with `-dirty`/`+sha`); the version shown in
+  About/Diagnostics changes on every build and is not fixed at 1.0.
 - Settings → Launcher → Top-left Name: changes the ZERO label in the top bar
   and lock screen (up to 12 bytes, saved as `brand=`).
 - Settings → Launcher → Official Desktop: switches back to the official
@@ -228,7 +248,7 @@ lang=0            # 0 Chinese, 1 English
 font=6            # 5 = Pixel UI (160%), 6 = Pixel Mono (120%, default), 7 = Nerd Icons (130%)
 theme=0           # 0 dark, 1 light
 icon_style=0      # 0 color, 1 mono, 2 accent
-scale=120         # UI scale 100-300, step 5 (default: Pixel Mono + 120%)
+scale=120         # UI scale 100-300: 1% per tap, 5% while held (default 120%)
 dark_time=0       # 0 never, otherwise index in DarkTime options
 external_kb=0
 eth=0

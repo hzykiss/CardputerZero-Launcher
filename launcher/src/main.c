@@ -4,6 +4,10 @@
 #include "system.h"
 #include "audio.h"
 
+#ifndef ZERO_VERSION
+#define ZERO_VERSION "dev"
+#endif
+
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/fb.h>
@@ -346,6 +350,10 @@ static int device_main(void)
 
 int main(int argc, char **argv)
 {
+    if (argc >= 2 && (strcmp(argv[1], "--version") == 0 || strcmp(argv[1], "-v") == 0)) {
+        printf("%s\n", ZERO_VERSION);
+        return 0;
+    }
     if (argc >= 3 && strcmp(argv[1], "--sim") == 0) {
         const char *screen = argc >= 4 ? argv[3] : "home";
         /* usage: launcher --sim <out.ppm> <screen> [zh|en] */
