@@ -212,8 +212,10 @@ static int g_app_menu_sel = 0;
 static int g_held_key = 0, g_held_key_mods = 0;
 static int g_held_count = 0;
 static long long g_held_t0 = 0, g_held_next = 0;
-static int g_osd_kind = 0, g_osd_until = 0;
-static long long g_osd_t0 = 0;
+static int g_osd_kind = 0, g_osd_val = 0;
+static long long g_osd_t0 = 0, g_osd_until = 0;
+static int g_help_open = 0;
+static long long g_boot_heavy_at = 0;
 
 /* generic long-press countdown (home Space -> move mode, terminal Esc -> exit) */
 #define LP_HOLD_MS 3000
@@ -338,6 +340,7 @@ typedef struct {
     int present;   /* generic */
     int wifi_en;
     int wlan_up;
+    int wlan_carrier;
     int wifi_conn;
     char ssid[64];
     BtInfo bt;
@@ -1233,6 +1236,7 @@ static void status_refresh_light(void)
     g_s.bat = sys_battery();
     g_s.wifi_en = sys_wifi_enabled();
     g_s.wlan_up = sys_wlan_link_up();
+    g_s.wlan_carrier = sys_wlan_carrier();
     g_s.ext5v = sys_led_get("ext_5v_out");
     g_s.grove5v = sys_led_get("grove_5v_out");
     if (!g_locked) {
@@ -1448,8 +1452,17 @@ static void draw_status_icons(long long now)
             break;
         }
         case QS_WIFI: {
-            uint16_t wcol = g_s.wifi_en ? C_TEXT : C_DIMMER;
+            int connected = g_s.wifi_en && g_s.wlan_up && g_s.wlan_carrier;
+            uint16_t wcol = connected ? C_TEXT : (g_s.wifi_en ? C_ORANGE : C_DIMMER);
             gfx_icon(IC_WIFI, cx, 14.1f, S, wcol, 255);
+            if (!connected) {
+                /* slash = off (grey) or enabled but not linked (orange) */
+                gfx_line(cx - 0.44f * S, 14.1f - 0.50f * S,
+                         cx + 0.44f * S, 14.1f + 0.50f * S, 1.45f, wcol, 255);
+            } else {
+                /* live green link dot */
+                gfx_circle(cx + 0.46f * S, 14.1f + 0.44f * S, 1.45f, C_GREEN, 255);
+            }
             break;
         }
         case QS_POWER:
@@ -1587,6 +1600,9 @@ static void home_overlay_reset(void)
     g_bar_edit_sel = 0;
     g_held_key = 0;
     g_held_count = 0;
+    g_help_open = 0;
+    g_osd_kind = 0;
+    g_osd_until = 0;
 }
 
 static int qs_index(int kind)
@@ -1642,8 +1658,10 @@ static void qs_value_label(int kind, char *out, size_t n)
         break;
     case QS_WIFI:
         if (!g_s.wifi_en) snprintf(out, n, "Wi-Fi %s", L("关", "Off"));
-        else if (g_s.wifi_conn && g_s.ssid[0]) snprintf(out, n, "%.46s", g_s.ssid);
-        else snprintf(out, n, "%s", L("Wi-Fi 无", "No Wi-Fi"));
+        else if (g_s.wlan_up && g_s.wlan_carrier) {
+            if (g_s.wifi_conn && g_s.ssid[0]) snprintf(out, n, "%.46s", g_s.ssid);
+            else snprintf(out, n, "%s", L("Wi-Fi 已连接", "Wi-Fi connected"));
+        } else snprintf(out, n, "%s", L("Wi-Fi 未连接", "Wi-Fi disconnected"));
         break;
     case QS_BATT:
         snprintf(out, n, L("电池 %d%%", "Bat %d%%"), g_s.bat.present ? g_s.bat.pct : 0);
@@ -3542,6 +3560,14 @@ static void wake_lock(long long now)
     sys_brightness_set(g_s.bright > 0 ? g_s.bright : 80);
 }
 
+static void osd_show(long long now, int kind, int value)
+{
+    g_osd_kind = kind;
+    g_osd_val = value;
+    g_osd_t0 = now;
+    g_osd_until = now + 1400;
+}
+
 static void volume_change(int delta, long long now)
 {
     int v = clampi(g_s.vol + delta, 0, 100);
@@ -3549,7 +3575,7 @@ static void volume_change(int delta, long long now)
         g_s.vol = v;
         if (v > 0) g_last_nonzero_vol = v;
         if (!(top()->kind == PAGE_HOME && g_quick_kind))
-            toast_set(now, L("音量 %d%%", "Volume %d%%"), v);
+            osd_show(now, 1, v);
     }
 }
 
@@ -3559,7 +3585,7 @@ static void brightness_change(int delta, long long now)
     if (sys_brightness_set(v) == 0) {
         g_s.bright = v;
         if (!(top()->kind == PAGE_HOME && g_quick_kind))
-            toast_set(now, L("亮度 %d%%", "Brightness %d%%"), v);
+            osd_show(now, 2, v);
     }
 }
 
@@ -3793,6 +3819,20 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
         return 1;
     }
     g_last_activity = now;
+    if (g_help_open) {
+        if (press == 1 && (code == 1 || code == 14 || code == 28 || code == 96 || code == 57 || code == 59 || code == 138)) {
+            g_help_open = 0;
+            audio_play(SND_BACK);
+        }
+        return 1;
+    }
+    if (press == 1 && (code == 59 || code == 138)) {
+        g_help_open = 1;
+        g_osd_kind = 0;
+        g_osd_until = 0;
+        audio_play(SND_SELECT);
+        return 1;
+    }
     if (press == 1) {
         int repeatable = (code == 1 || code == 103 || code == 33 || code == 108 || code == 45 ||
                           code == 105 || code == 44 || code == 106 || code == 46 ||
@@ -3807,8 +3847,15 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
     if (code == 114) { if (press == 1) audio_play(SND_SELECT); volume_change(-5, now); return 1; }
     if (code == 113) {
         if (press == 1) audio_play(SND_SELECT);
-        if (g_s.vol > 0) { g_last_nonzero_vol = g_s.vol; if (sys_volume_set(0) == 0) g_s.vol = 0; toast_set(now, "%s", L("已静音", "Muted")); }
-        else { int v = g_last_nonzero_vol > 0 ? g_last_nonzero_vol : 50; if (sys_volume_set(v) == 0) g_s.vol = v; toast_set(now, L("音量 %d%%", "Volume %d%%"), v); }
+        if (g_s.vol > 0) {
+            g_last_nonzero_vol = g_s.vol;
+            if (sys_volume_set(0) == 0) g_s.vol = 0;
+            if (press == 1) osd_show(now, 3, 0);
+        } else {
+            int v = g_last_nonzero_vol > 0 ? g_last_nonzero_vol : 50;
+            if (sys_volume_set(v) == 0) g_s.vol = v;
+            if (press == 1) osd_show(now, 1, v);
+        }
         return 1;
     }
     if (code == 225) { if (press == 1) audio_play(SND_SELECT); brightness_change(10, now); return 1; }
@@ -4488,11 +4535,35 @@ int app_tick(long long now)
         g_wifi_pending = 0;
         if (top()->kind == PAGE_WIFI) { wifi_reload(); dirty = 1; }
     }
-    /* periodic light status refresh */
-    if (now - g_light_ts >= 5000) {
+    /* one deferred heavy refresh after the first frame is on screen */
+    if (g_boot_heavy_at && now >= g_boot_heavy_at) {
+        g_boot_heavy_at = 0;
+        status_refresh_heavy(now, 1);
+        dirty = 1;
+    }
+    /* periodic heavy status (SSID/volume/BT/time); light refresh is 1 Hz */
+    if (now - g_heavy_ts >= 8000) {
+        status_refresh_heavy(now, 0);
+        dirty = 1;
+    }
+    if (now - g_light_ts >= 1000) {
+        int ob = g_s.bat.pct, oe = g_s.wifi_en, ou = g_s.wlan_up, oc = g_s.wlan_carrier;
+        int o55 = g_s.ext5v, og5 = g_s.grove5v, obr = g_s.bright;
         g_light_ts = now;
         status_refresh_light();
-        dirty = 1;
+        if (ob != g_s.bat.pct || oe != g_s.wifi_en || ou != g_s.wlan_up ||
+            oc != g_s.wlan_carrier || o55 != g_s.ext5v || og5 != g_s.grove5v ||
+            obr != g_s.bright)
+            dirty = 1;
+    }
+    /* OSD fade-in/out and expiry */
+    if (g_osd_kind) {
+        if (now >= g_osd_until) {
+            g_osd_kind = 0;
+            dirty = 1;
+        } else if (now - g_osd_t0 < 140 || g_osd_until - now < 280) {
+            dirty = 1;
+        }
     }
     /* pick up apps installed by the Store while the launcher stays in the background */
     static long long app_scan_ts = 0;
@@ -4527,6 +4598,13 @@ int app_poll_ms(long long now)
 {
     if (g_car_anim) return 16;
     long long next = 1000;
+    if (g_help_open) next = 200;
+    if (g_osd_kind && now < g_osd_until) next = 30;
+    if (g_boot_heavy_at) {
+        long long rem = g_boot_heavy_at - now;
+        if (rem < 1) rem = 1;
+        if (rem < next) next = rem;
+    }
     if (g_move_mode) next = 30;
     if (g_drawer_open && !g_app_menu_open && drawer_marquee_active() && next > 50) next = 50;
     {
@@ -4592,7 +4670,7 @@ int app_poll_ms(long long now)
         if (rem < 16) rem = 16;
         if (rem < next) next = rem;
     }
-    if (now - g_light_ts >= 5000) next = 16;
+    if (now - g_light_ts >= 1000) next = 16;
     int secs = cfg_dark_seconds();
     if (secs > 0 && !g_locked) {
         long long deadline = g_last_activity + (long long)secs * 1000;
@@ -4605,6 +4683,81 @@ int app_poll_ms(long long now)
 }
 
 /* ======================== rendering ======================== */
+static void draw_osd(long long now)
+{
+    if (!g_osd_kind || now >= g_osd_until || g_locked) return;
+    float elapsed = (float)(now - g_osd_t0);
+    float alpha = 1.0f;
+    if (elapsed < 140.0f) alpha = elapsed / 140.0f;
+    long long rem = g_osd_until - now;
+    if (rem < 280) alpha = (float)rem / 280.0f;
+    if (alpha < 0.0f) alpha = 0.0f;
+    if (alpha > 1.0f) alpha = 1.0f;
+    uint8_t a = (uint8_t)(alpha * 255.0f);
+    const float x = 62.0f, y = 106.0f, w = 196.0f, h = 30.0f;
+    gfx_rrect(x + 1.5f, y + 2.0f, w, h, 9.0f, RGB565(2, 5, 10), (uint8_t)(a * 150 / 255));
+    gfx_rrect(x, y, w, h, 9.0f, C_CARD, a);
+    gfx_rrect_stroke(x + 0.5f, y + 0.5f, w - 1, h - 1, 8.5f, 1.0f, C_HL_EDGE, a);
+    uint16_t ic = g_osd_kind == 2 ? IC_BRIGHT : (g_osd_kind == 3 || g_osd_val == 0 ? IC_SPEAKER_MUTE : IC_SPEAKER);
+    gfx_icon(ic, x + 19.0f, y + 15.0f, 7.4f, C_TEXT, a);
+    char label[16] = "", val[16] = "";
+    if (g_osd_kind == 2) snprintf(label, sizeof(label), "%s", L("亮度", "Bright"));
+    else snprintf(label, sizeof(label), "%s", L("音量", "Volume"));
+    if (g_osd_kind == 3) snprintf(val, sizeof(val), "%s", L("静音", "Muted"));
+    else snprintf(val, sizeof(val), "%d%%", g_osd_val);
+    draw_text_cy((int)(x + 33.0f), y + 10.5f, label, UI_FS, C_DIM, a, 0);
+    draw_text_cy((int)(x + w - 12.0f), y + 10.5f, val, UI_FS, C_TEXT, a, 2);
+    float bx = x + 12.0f, bw = w - 24.0f, by = y + 21.0f;
+    gfx_rrect(bx, by, bw, 4.0f, 2.0f, C_CARD_EDGE, a);
+    float pct = g_osd_kind == 3 ? 0.0f : (float)g_osd_val / 100.0f;
+    if (g_osd_kind == 2) pct = (float)(g_osd_val - 5) / 95.0f;
+    if (pct < 0.0f) pct = 0.0f;
+    if (pct > 1.0f) pct = 1.0f;
+    if (pct > 0.01f)
+        gfx_rrect(bx, by, bw * pct, 4.0f, 2.0f, g_osd_kind == 2 ? C_YELLOW : C_ACCENT, a);
+}
+
+static void draw_help_overlay(long long now)
+{
+    (void)now;
+    gfx_rrect(8, 16, 304, 147, 11.0f, C_CARD, 248);
+    gfx_rrect_stroke(8.5f, 16.5f, 303.0f, 146.0f, 10.5f, 1.0f, C_HL_EDGE, 235);
+    draw_text_cy(22, 29.0f, L("快捷键与帮助", "Shortcuts & Help"), UI_FS, C_TEXT, 255, 0);
+    draw_text_cy(304, 29.0f, "F1 / Esc", 11.5f, C_DIMMER, 255, 2);
+    gfx_fill_rect(16, 38, 288, 1, C_CARD_EDGE);
+    const char *lines_zh[] = {
+        "方向键 / F X Z C   导航",
+        "OK 打开确认 · Esc 返回上一级",
+        "Tab 顶栏 · SYM 编辑顶栏图标",
+        "Down 抽屉 · Space 管理应用",
+        "长按 Space 移动应用位置",
+        "音量 / 亮度键   全局快捷调节",
+        "CLI / SSH：长按 Esc 3 秒退出",
+    };
+    const char *lines_en[] = {
+        "Arrows / F X Z C   Navigate",
+        "OK Open/Confirm · Esc Back",
+        "Tab Top bar · SYM Edit icons",
+        "Down Drawer · Space Manage app",
+        "Hold Space Move app position",
+        "Volume / Bright keys Global OSD",
+        "CLI / SSH: hold Esc 3s to exit",
+    };
+    const char **lines = cfg_lang ? lines_en : lines_zh;
+    float cy = 48.0f;
+    for (int i = 0; i < 7; i++) {
+        draw_text_fit_cy(20, cy, lines[i], UI_FS, 280.0f, C_DIM, 255, 0);
+        cy += 13.2f;
+    }
+    gfx_fill_rect(16, 135, 288, 1, C_CARD_EDGE);
+    char diag[96];
+    int used = g_dev.mem_total_mb - g_dev.mem_avail_mb;
+    if (used < 0) used = 0;
+    snprintf(diag, sizeof(diag), "%s %d/%d MB · %s", L("内存", "RAM"), used,
+             g_dev.mem_total_mb, sys_ip_address());
+    draw_text_fit_cy(20, 143.0f, diag, 11.5f, 280.0f, C_DIMMER, 255, 0);
+}
+
 static void draw_toast(long long now)
 {
     if (!g_toast_until || now >= g_toast_until || !g_toast[0]) return;
@@ -5848,8 +6001,10 @@ void app_render(long long now)
     default: render_home(now); break;
     }
     if (p->kind != PAGE_WIFI) draw_toast(now);
+    draw_osd(now);
     if (g_busy) draw_busy(now);
     draw_longpress_ring(now);
+    if (g_help_open) draw_help_overlay(now);
 }
 
 /* ======================== init ======================== */
@@ -5885,6 +6040,7 @@ void app_init(void)
     g_last_clk_check = now;
     g_light_ts = now;
     g_heavy_ts = -1000000;
+    g_boot_heavy_at = now + 250;
 }
 
 void app_set_lang(int lang)
@@ -5911,7 +6067,11 @@ int app_sim_screen(const char *name)
     long long now = sys_now_ms();
     g_last_activity = now;
     status_refresh_heavy(now, 1);
+    g_boot_heavy_at = 0;
     if (!strcmp(name, "home")) return 1;
+    if (!strcmp(name, "help")) { g_help_open = 1; return 1; }
+    if (!strcmp(name, "osd")) { osd_show(now - 300, 1, 70); g_osd_until = now + 1100; return 1; }
+    if (!strcmp(name, "wifi_off")) { sys_wifi_set_enabled(0); status_refresh_light(); return 1; }
     if (!strcmp(name, "drawer")) { g_drawer_open = 1; g_drawer_anim = 1.0f; g_drawer_sel = 0; g_drawer_t0 = now; return 1; }
     if (!strcmp(name, "drawer2")) { g_drawer_open = 1; g_drawer_anim = 1.0f; g_drawer_sel = g_draw_n > 12 ? 12 : (g_draw_n > 0 ? g_draw_n - 1 : 0); g_drawer_t0 = now; return 1; }
     if (!strcmp(name, "drawer_scroll")) {

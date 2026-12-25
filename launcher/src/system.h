@@ -129,6 +129,7 @@ int  sys_volume_set(int pct);
 
 /* wifi */
 int  sys_wlan_link_up(void);
+int  sys_wlan_carrier(void);
 int  sys_wifi_enabled(void);
 int  sys_wifi_set_enabled(int on);
 int  sys_wifi_connected(char *ssid, size_t n);

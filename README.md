@@ -74,6 +74,17 @@ The device build uses `aarch64-linux-gnu-gcc -static` and requires the
   Bluetooth power/paired/scan, battery info, power actions, clock/calendar.
 - Top-bar editor: Up/Down selects; `Space` toggles visibility; Left/Right
   moves movable icons; Esc closes. Settings and Clock are fixed/protected.
+- Global keys and OSD: volume keys adjust ±5%, the mute key toggles mute and
+  brightness keys step ±10%. A compact opaque OSD card (icon, label, percentage
+  and bar) appears briefly in the lower middle of the screen. The startup
+  sound (`Ding2.wav`) is queued as soon as the launcher starts.
+- `F1` opens the shortcuts & diagnostics overlay from any launcher page; it
+  shows the key map plus live used/total memory and IP address. `F1` or Esc
+  closes it. (`SYM` remains the top-bar icon editor on Home.)
+- Top-bar Wi-Fi icon reflects live link state, refreshed once per second from
+  sysfs carrier/operstate: connected = white icon with a green dot; enabled
+  but disconnected = orange icon with a slash; Wi-Fi off = grey icon with a
+  slash.
 - CLI / Python / SSH: type on the Cardputer keyboard; arrows/Home/End/Tab/
   Backspace and Ctrl+letter are forwarded to the PTY; PageUp/PageDown scroll
   back; hold Esc for 3 seconds to close the terminal. After the shell/Python
@@ -102,10 +113,12 @@ The device build uses `aarch64-linux-gnu-gcc -static` and requires the
 
 ## Device deployment
 
-On Cardputer Zero, `/usr/local/bin/zero-launcher` is started from the tty1
+On Cardputer Zero, `/usr/local/bin/zero-launcher-run` is started from the tty1
 autologin shell guard in `/home/hzy/.zprofile` (or `.bash_profile` when the
-login shell is bash). The privileged helper `/usr/local/bin/zero-priv` is
-allowed through `/etc/sudoers.d/zero-launcher`.
+login shell is bash). The supervisor restarts the launcher automatically if it
+exits and rotates `/tmp/zero-launcher.log` when it exceeds 256 KiB. The
+privileged helper `/usr/local/bin/zero-priv` is allowed through
+`/etc/sudoers.d/zero-launcher`.
 
 Typical deployment from the build host:
 
@@ -113,9 +126,11 @@ Typical deployment from the build host:
 scp launcher/build/zero-launcher user@device:/tmp/zero-launcher.new
 scp launcher/device/zero-priv user@device:/tmp/zero-priv.new
 scp launcher/device/zero-launcher-switch user@device:/tmp/zero-launcher-switch.new
+scp launcher/deploy/zero-launcher-run user@device:/tmp/zero-launcher-run.new
 ssh user@device 'sudo install -m755 /tmp/zero-launcher.new /usr/local/bin/zero-launcher'
 ssh user@device 'sudo install -m755 /tmp/zero-priv.new /usr/local/bin/zero-priv'
 ssh user@device 'sudo install -m755 /tmp/zero-launcher-switch.new /usr/local/bin/zero-launcher-switch'
+ssh user@device 'sudo install -m755 /tmp/zero-launcher-run.new /usr/local/bin/zero-launcher-run'
 ssh user@device 'sudo systemctl restart getty@tty1'
 # Official desktop entry + icon that start this launcher from APPLaunch:
 scp launcher/official-desktop/zero-launcher.desktop user@device:/tmp/

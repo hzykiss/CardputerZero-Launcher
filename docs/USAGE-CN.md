@@ -16,6 +16,10 @@
 - 启动器首页滑动栏为可自定义列表；抽屉始终显示全部已安装应用（含官方商店新装应用自动发现）。
 - 首页长按与终端长按共用右上角圆形 3 秒倒计时（100 ms 刷新，位于顶栏状态图标下方，完成后消失）。
 - 顶栏左右导航与显示顺序一致（从左到右）；旧配置按图标 ID 迁移显示状态和顺序。
+- 顶栏 Wi-Fi 图标实时反映链路状态（每秒从 sysfs carrier/operstate 刷新）：已连接为白色图标加绿色圆点；已开启但未连接为橙色图标加斜杠；Wi-Fi 关闭为灰色图标加斜杠。
+- 全局音量/亮度/静音按键会显示屏幕中下方的 OSD 卡片（图标、名称、百分比和进度条）；启动器启动时排队播放官方启动音效 `Ding2.wav`。
+- 任意启动器页面按 `F1` 打开“快捷键与帮助”浮层，显示按键总览以及实时内存（已用/总量 MB）和 IP；再按 `F1` 或 Esc 关闭。首页的 `SYM` 仍用于顶栏图标编辑。
+- 外部命令调用（nmcli/wpctl/bluetoothctl/timedatectl 等）带墙钟超时，避免后端服务卡死时冻结界面：默认 4 秒、蓝牙扫描 9 秒、Wi-Fi 连接 26 秒。
 
 ## 按键操作
 
@@ -243,8 +247,18 @@ sudo usermod -s /usr/bin/zsh hzy
 
 - `~/.zshrc`：加载 `zsh-completions` + `compinit`、`zsh-history-substring-search`、`zsh-autosuggestions`、Powerlevel10k，随后加载 `~/.p10k.zsh`，最后加载 `zsh-syntax-highlighting`；开启共享历史、自动建议与补全高亮。
 - `~/.zshrc` / `.p10k.zsh` 中设置 `POWERLEVEL9K_DISABLE_GITSTATUS=true`，避免设备离线开机时启动 `gitstatusd` 下载而卡住终端。
-- `~/.zprofile` 保留 tty1 自启守卫（`tty == /dev/tty1` 时 `exec /usr/local/bin/zero-launcher`），登录 shell 改成 zsh 后开机桌面仍由 launcher 接管。
+- `~/.zprofile` 保留 tty1 自启守卫（`tty == /dev/tty1` 时 `exec /usr/local/bin/zero-launcher-run`），登录 shell 改成 zsh 后开机桌面仍由 launcher 接管；supervisor 负责异常自动重启与日志轮转。
 - 设置 → 屏幕 → 字体可选 `Nerd 图标`（`font=7`，130%）作为主界面字体；即使选其它字体，终端内仍会用 Meslo 二次回退显示 p10k 图标。
+
+## 常见坑与注意事项
+
+- OSD/提示卡片必须用不透明背景：半透明卡片覆盖在页面文字上时底层文字会透出，影响可读性；OSD 使用 C_CARD 全不透明再加黑色阴影，底层文字不可见。
+- 后台命令必须有超时：`nmcli`/`bluetoothctl`/`wpctl`/`timedatectl` 在服务未就绪时可能长期阻塞；`run_cmd_timeout` 用非阻塞管道 + `waitpid(WNOHANG)` 轮询，超时后杀整个子进程组并返回退出码 124。Wi-Fi 连接需要 `--wait 20`，不能套用默认 4 秒超时，单独放宽到 26 秒；蓝牙扫描（`--timeout 6`）单独放宽到 9 秒。
+- 启动器的 tty1 自启入口应指向 `/usr/local/bin/zero-launcher-run`（带自动重启与 256 KiB 日志轮转），不要直接 exec 二进制，否则进程异常退出会触发 getty 重启次数上限。
+- 升级/替换二进制后用 `systemctl restart getty@tty1` 重启会话；如 `fs::permissions`/log 中显示启动失败先看 `/tmp/zero-launcher.log` 与 `/tmp/zero-launcher.log.1`。
+- Wi-Fi 图标状态来自 sysfs（`/sys/class/net/wlan0/operstate`、`carrier`），不依赖 `nmcli`；SSID 与详细文案由周期重型状态刷新（约 8 秒）或打开快捷面板时更新，避免高频 fork 命令。
+- 启动音效只在设备模式启用，模拟器不初始化音频；音频线程需等 PipeWire/PulseAudio 就绪，未就绪期间只允许启动音效入队。
+- `F1` 帮助浮层是全局拦截的，打开后除关闭键外所有按键只关闭/消费，不传给下层页面；终端/文本输入时同样生效，避免误输入。
 
 ## 构建与验证
 
@@ -262,7 +276,7 @@ ZERO_LAUNCHER_CFG=/tmp/conf ./build/launcher-host --screen home /tmp/home.ppm zh
 ZERO_LAUNCHER_CFG=/tmp/conf ./build/launcher-host --screen bar_edit /tmp/bar_edit.ppm zh
 ```
 
-常用场景：`home`、`drawer`、`menu`、`screen`、`wifi`、`wifilist`、`bt`、`lock`、`confirm`、`bar_edit`、`bar_custom`、`bar_nozero`。
+常用场景：`home`、`drawer`、`menu`、`screen`、`wifi`、`wifilist`、`bt`、`lock`、`confirm`、`bar_edit`、`bar_custom`、`bar_nozero`、`help`、`osd`、`wifi_off`。
 
 ## 设备部署
 
@@ -275,6 +289,8 @@ ZERO_LAUNCHER_CFG=/tmp/conf ./build/launcher-host --screen bar_edit /tmp/bar_edi
    scp device/zero-priv hzy@192.168.88.180:/tmp/zero-priv.new
    ssh hzy@192.168.88.180 'echo stack | sudo -S -p "" install -m755 /tmp/zero-launcher.new /usr/local/bin/zero-launcher'
    ssh hzy@192.168.88.180 'echo stack | sudo -S -p "" install -m755 /tmp/zero-priv.new /usr/local/bin/zero-priv'
+   scp deploy/zero-launcher-run hzy@192.168.88.180:/tmp/zero-launcher-run.new
+   ssh hzy@192.168.88.180 'echo stack | sudo -S -p "" install -m755 /tmp/zero-launcher-run.new /usr/local/bin/zero-launcher-run'
    ```
 3. 重启登录会话：`echo stack | sudo -S -p "" systemctl restart getty@tty1`。
 4. 校验：

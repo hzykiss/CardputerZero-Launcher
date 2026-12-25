@@ -119,17 +119,28 @@ void sys_reap(void)
     while (waitpid(-1, &st, WNOHANG) > 0) { }
 }
 
-/* run command, capture stdout (cap bytes), return exit code; -1 on spawn error */
-static int run_cmd(char *const argv[], char *out, size_t cap, int *exit_code)
+static long long mono_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
+}
+
+/* run command, capture stdout (cap bytes), return exit code; -1 on spawn error.
+ * A timeout prevents a missing/blocked service (bluetoothd, NetworkManager,
+ * PipeWire) from freezing the launcher before the first frame or on a key. */
+static int run_cmd_timeout(char *const argv[], char *out, size_t cap, int *exit_code, int timeout_ms)
 {
     if (out && cap) out[0] = 0;
     if (exit_code) *exit_code = -1;
     if (g_sim) return -1;
+    if (timeout_ms <= 0) timeout_ms = 4000;
     int pfd[2];
     if (pipe(pfd) != 0) return -1;
     pid_t pid = fork();
     if (pid < 0) { close(pfd[0]); close(pfd[1]); return -1; }
     if (pid == 0) {
+        setpgid(0, 0);
         close(pfd[0]);
         dup2(pfd[1], STDOUT_FILENO);
         close(pfd[1]);
@@ -140,37 +151,81 @@ static int run_cmd(char *const argv[], char *out, size_t cap, int *exit_code)
         _exit(127);
     }
     close(pfd[1]);
+    int fl = fcntl(pfd[0], F_GETFL, 0);
+    if (fl >= 0) fcntl(pfd[0], F_SETFL, fl | O_NONBLOCK);
     size_t len = 0;
     char tmp[512];
-    for (;;) {
-        ssize_t n = read(pfd[0], tmp, sizeof(tmp));
-        if (n > 0) {
-            if (out && cap > 1) {
+    int eof = 0, st = 0, done = 0, timed_out = 0;
+    long long deadline = mono_ms() + timeout_ms;
+    while (!done) {
+        if (!eof) {
+            for (;;) {
+                ssize_t n = read(pfd[0], tmp, sizeof(tmp));
+                if (n > 0) {
+                    if (out && cap > 1) {
+                        size_t room = cap - 1 - len;
+                        size_t cpy = (size_t)n < room ? (size_t)n : room;
+                        memcpy(out + len, tmp, cpy);
+                        len += cpy;
+                        out[len] = 0;
+                    }
+                } else if (n == 0) { eof = 1; break; }
+                else if (errno == EINTR) continue;
+                else if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+                else { eof = 1; break; }
+            }
+        }
+        pid_t w = waitpid(pid, &st, WNOHANG);
+        if (w == pid) { done = 1; break; }
+        if (w < 0 && errno != EINTR) { done = 1; break; }
+        if (mono_ms() >= deadline) {
+            timed_out = 1;
+            kill(-pid, SIGKILL);
+            kill(pid, SIGKILL);
+            while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+            done = 1;
+            break;
+        }
+        usleep(5000);
+    }
+    /* drain whatever the child wrote just before exiting */
+    if (!eof) {
+        for (;;) {
+            ssize_t n = read(pfd[0], tmp, sizeof(tmp));
+            if (n > 0 && out && cap > 1) {
                 size_t room = cap - 1 - len;
                 size_t cpy = (size_t)n < room ? (size_t)n : room;
                 memcpy(out + len, tmp, cpy);
                 len += cpy;
                 out[len] = 0;
-            }
-        } else if (n == 0) break;
-        else if (errno != EINTR) break;
+            } else if (n <= 0) break;
+        }
     }
     close(pfd[0]);
-    int st = 0;
-    while (waitpid(pid, &st, 0) < 0) {
-        if (errno != EINTR) break;
-    }
     int rc = -1;
-    if (WIFEXITED(st)) rc = WEXITSTATUS(st);
+    if (timed_out) rc = 124;
+    else if (WIFEXITED(st)) rc = WEXITSTATUS(st);
     else if (WIFSIGNALED(st)) rc = 128 + WTERMSIG(st);
     if (exit_code) *exit_code = rc;
     return 0;
+}
+
+static int run_cmd(char *const argv[], char *out, size_t cap, int *exit_code)
+{
+    return run_cmd_timeout(argv, out, cap, exit_code, 4000);
 }
 
 static int cmd_ok(char *const argv[])
 {
     int ec = -1;
     if (run_cmd(argv, NULL, 0, &ec) < 0) return -1;
+    return ec == 0 ? 0 : -1;
+}
+
+static int cmd_ok_timeout(char *const argv[], int timeout_ms)
+{
+    int ec = -1;
+    if (run_cmd_timeout(argv, NULL, 0, &ec, timeout_ms) < 0) return -1;
     return ec == 0 ? 0 : -1;
 }
 
@@ -488,6 +543,12 @@ int sys_wlan_link_up(void)
     return strncmp(b, "up", 2) == 0 ? 1 : 0;
 }
 
+int sys_wlan_carrier(void)
+{
+    if (g_sim) return (sim_wifi_on && sim_wifi_connected) ? 1 : 0;
+    return sys_read_int_file("/sys/class/net/wlan0/carrier", 0) > 0 ? 1 : 0;
+}
+
 int sys_wifi_enabled(void)
 {
     if (g_sim) return sim_wifi_on;
@@ -647,7 +708,7 @@ int sys_wifi_connect(const char *ssid, const char *pass)
     args[k++] = "ifname";
     args[k++] = "wlan0";
     args[k] = NULL;
-    return cmd_ok(args);
+    return cmd_ok_timeout(args, 26000);
 }
 
 /* ---------------- ethernet ---------------- */
@@ -849,7 +910,7 @@ int sys_bt_scan(BtDev *devs, int max, int paired_only)
     }
     {
         char *args[] = { "bluetoothctl", "--timeout", "6", "scan", "on", NULL };
-        if (run_cmd(args, out, sizeof(out), &ec) == 0 && ec == 0)
+        if (run_cmd_timeout(args, out, sizeof(out), &ec, 9000) == 0 && ec == 0)
             parse_bt_lines(out, devs, &n, max, 0);
     }
     return n;

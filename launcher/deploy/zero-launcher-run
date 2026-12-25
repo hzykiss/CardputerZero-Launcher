@@ -1,6 +1,11 @@
 #!/bin/sh
 # tty1 launcher supervisor: never let getty hit its respawn start-limit.
+# Also keeps the debug log bounded so repeated crashes cannot fill /tmp.
+LOG=/tmp/zero-launcher.log
 while :; do
+    if [ -f "$LOG" ] && [ "$(wc -c < "$LOG" 2>/dev/null || echo 0)" -gt 262144 ]; then
+        mv -f "$LOG" "$LOG.1"
+    fi
     /usr/local/bin/zero-launcher
     sleep 0.5
 done

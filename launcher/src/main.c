@@ -251,6 +251,7 @@ static int device_main(void)
     app_init();
     audio_init(sys_root());
     audio_set_enabled(cfg_sound);
+    audio_play(SND_STARTUP);
     sys_present_cb = on_present;
 
     int shift = 0, ctrl = 0, alt = 0, caps = 0;
