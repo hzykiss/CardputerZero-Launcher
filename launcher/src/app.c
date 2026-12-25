@@ -6227,7 +6227,10 @@ static void render_items(long long now)
             draw_text_fit_cy(292, cy, val, UI_FS, 105.0f, sel ? C_TEXT : C_DIM, 255, 2);
             gfx_icon(IC_ARROW_RIGHT, 304.0f, cy, 4.8f, C_DIMMER, 255);
         } else if (it->type == T_CHOICE) {
-            draw_text_fit_cy(292, cy, val, UI_FS, 118.0f, sel ? C_TEXT : C_DIM, 255, 2);
+            float vw = gfx_text_w(val, UI_FS);
+            if (vw > 100.0f) vw = 100.0f;
+            gfx_icon(IC_ARROW_LEFT, 292.0f - vw - 9.0f, cy, 4.8f, C_DIMMER, 255);
+            draw_text_fit_cy(292, cy, val, UI_FS, 100.0f, sel ? C_TEXT : C_DIM, 255, 2);
             gfx_icon(IC_ARROW_RIGHT, 304.0f, cy, 4.8f, C_DIMMER, 255);
         } else {
             gfx_icon(IC_ARROW_RIGHT, 304.0f, cy, 5.0f, C_DIMMER, 255);

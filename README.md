@@ -108,7 +108,8 @@ The device build uses `aarch64-linux-gnu-gcc -static` and requires the
   Drop / Del / Cancel.
 - Settings: arrow keys navigate (lists wrap around); Left/Right adjusts
   sliders, toggles and concrete value choices (Screen Off, Auto Lock,
-  language, theme menus, etc.). Right only enters page-like entries such as
+  language, theme menus, etc.; choices show `< value >` to mark Left/Right
+  cycling). Right only enters page-like entries such as
   categories, text editors, info/management pages and actions (same as `OK`);
   footer hints no longer advertise the Right-open shortcut. Esc/Back returns.
   UI scale moves 1% per tap (100–300%, any integer) and 5% per held-key
