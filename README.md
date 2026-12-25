@@ -22,6 +22,21 @@ A lightweight framebuffer launcher replacement for M5Stack Cardputer Zero.
   launcher RSS before libraries; ~8.9 MB total RSS on the Cardputer Zero)
 - Host simulator for screenshots and UI testing
 
+## Screenshots
+
+Current UI (Simplified Chinese at the default 120% scale). The home image is
+captured from the Cardputer Zero `/dev/fb0`; the others are rendered by the
+host simulator from the same UI code:
+
+| | |
+| --- | --- |
+| <img src="docs/screenshots/home.png" width="320" alt="Home carousel"><br>**Home carousel** | <img src="docs/screenshots/cats.png" width="320" alt="Settings categories"><br>**Settings** |
+| <img src="docs/screenshots/screen.png" width="320" alt="Screen settings"><br>**Screen settings** | <img src="docs/screenshots/user.png" width="320" alt="User settings"><br>**User account** |
+| <img src="docs/screenshots/wifi.png" width="320" alt="Wi-Fi settings"><br>**Wi-Fi** | <img src="docs/screenshots/ssh.png" width="320" alt="SSH client"><br>**SSH client** |
+| <img src="docs/screenshots/cli.png" width="320" alt="CLI terminal"><br>**CLI terminal** | <img src="docs/screenshots/storage.png" width="320" alt="Storage info"><br>**Storage info** |
+| <img src="docs/screenshots/battery.png" width="320" alt="Battery info"><br>**Battery info** | <img src="docs/screenshots/drawer.png" width="320" alt="All apps drawer"><br>**All apps drawer** |
+| <img src="docs/screenshots/lock.png" width="320" alt="Lock screen"><br>**Lock screen** | <img src="docs/screenshots/snake.png" width="320" alt="Snake game"><br>**Snake game** |
+
 ## Layout
 
 - `launcher/src/` — launcher source (`gfx`, `system`, `app`, `main`, `lunar`, `audio`, `term`)
@@ -30,6 +45,7 @@ A lightweight framebuffer launcher replacement for M5Stack Cardputer Zero.
 - `launcher/device/` — `zero-priv` privileged helper and desktop file
 - `launcher/deploy/` — autostart/deploy helpers
 - `launcher/Makefile` — host, device and screenshot targets
+- `docs/screenshots/` — README screenshots (device framebuffer + host simulator)
 - `docs/USAGE-CN.md` — detailed controls, configuration and deployment notes (Chinese)
 
 The upstream official launcher source used as a reference is not included;
