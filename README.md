@@ -122,7 +122,7 @@ The device build uses `aarch64-linux-gnu-gcc -static` and requires the
   toggles help; Esc returns. High score is persisted as `tank_hi` and shown
   on the game-over panel.
 - Network management: in Wi-Fi list Left/Right switches between scanned and
-  saved networks; saved networks accept OK to activate or Space (with
+  saved networks; Space in the scanned list triggers a manual rescan; saved networks accept OK to activate or Space (with
   confirmation) to forget. Bluetooth paired list uses OK to connect/disconnect
   and Space (with confirmation) to unpair/remove; scanning list OK connects.
 - Text fields: cursor editing with Left/Right/Home/End, insert/delete at the

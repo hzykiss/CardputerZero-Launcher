@@ -5069,6 +5069,14 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
             if (esc || back) { g_wifi_pending = 0; pop_page(); return 1; }
             return 0;
         }
+        if (space) {
+            sys_wifi_rescan_async();
+            g_wifi_pending = 1;
+            g_wifi_t = now + 1400;
+            audio_play(SND_SELECT);
+            toast_set(now, "%s", L("正在扫描 Wi-Fi…", "Scanning Wi-Fi…"));
+            return 1;
+        }
         if (g_wifi_n > 0) {
             if (g_wifi_sel < 0) g_wifi_sel = 0;
             if (up) {
@@ -6274,8 +6282,9 @@ static void render_wifi(long long now)
     }
     Hint lh[] = { { IC_ARROW_UP, "", "" }, { IC_ARROW_DOWN, "", L("选择", "Select") },
                   { IC_ARROW_LEFT, "", "" }, { IC_ARROW_RIGHT, "", L("已保存", "Saved") } };
-    Hint rh[] = { { 0, "OK", L("连接", "Connect") }, { 0, "Esc", L("返回", "Back") } };
-    draw_bottom(lh, 4, rh, 2);
+    Hint rh[] = { { 0, "OK", L("连接", "Connect") }, { 0, L("空格", "Space"), L("扫描", "Scan") },
+                  { 0, "Esc", L("返回", "Back") } };
+    draw_bottom(lh, 4, rh, 3);
 }
 
 /* ---- bt list ---- */
