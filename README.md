@@ -54,12 +54,13 @@ The device build uses `aarch64-linux-gnu-gcc -static` and requires the
 
 - Home: Left/Right browse carousel; `OK` (Enter) opens; tap `Space` to open
   the 3-item app edit menu (Open / Add or Remove from Carousel / Move Position).
-  Hold `Space` for 3 seconds to enter wiggle Move Position mode directly:
+  Hold `Space` for 1 second to enter wiggle Move Position mode directly:
   Left/Right reorder around the centred app, `OK` drops and saves, Esc cancels
   and restores the previous order. Down opens the full drawer; Tab (or Up
   when the Tab toggle is off) focuses the top bar; `SYM` opens the top-bar
-  icon editor. A 3-second circular countdown appears below the top-right
-  status icons while a long press is armed (updated every 100 ms).
+  icon editor. A circular countdown appears below the top-right status icons
+  while a long press is armed (1 s for Space, 3 s for terminal Esc; updated
+  every 100 ms).
 - Drawer: Up/Down pages vertically within the same column across the 5×2 grid
   (a shorter target page lands on its last app); Up on the top row or Esc
   closes; Left/Right and `OK` operate as usual; tap `Space` opens the same

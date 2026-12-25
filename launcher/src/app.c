@@ -219,6 +219,7 @@ static long long g_boot_heavy_at = 0;
 
 /* generic long-press countdown (home Space -> move mode, terminal Esc -> exit) */
 #define LP_HOLD_MS 3000
+#define LP_APP_MS 1000          /* home/drawer Space long-press -> Move Position */
 static int g_lp_state = 0;      /* 1 pending, 2 fired (wait for release) */
 static int g_lp_code = 0;
 static int g_lp_app = -1;
@@ -4772,7 +4773,7 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
 static int longpress_ring_active(long long *t0, int *dur)
 {
     if (g_locked) return 0;
-    if (g_lp_state == 1) { *t0 = g_lp_t0; *dur = LP_HOLD_MS; return 1; }
+    if (g_lp_state == 1) { *t0 = g_lp_t0; *dur = LP_APP_MS; return 1; }
     if (top()->kind == PAGE_TERM && !g_term_exited && g_term_esc_t0) {
         *t0 = g_term_esc_t0; *dur = LP_HOLD_MS; return 1;
     }
@@ -4789,7 +4790,7 @@ int app_tick(long long now)
         dirty = 1;
     }
     /* home Space long-press -> move mode */
-    if (g_lp_state == 1 && now - g_lp_t0 >= LP_HOLD_MS) {
+    if (g_lp_state == 1 && now - g_lp_t0 >= LP_APP_MS) {
         int app = g_lp_app;
         if (app >= 0 && app < g_app_n && car_index_of(app) >= 0) {
             start_move_mode(app, now);
@@ -4995,7 +4996,7 @@ int app_poll_ms(long long now)
             if (rem < 16) rem = 16;
             if (rem < next) next = rem;
             if (g_lp_state == 1) {
-                long long comp = g_lp_t0 + LP_HOLD_MS - now;
+                long long comp = g_lp_t0 + LP_APP_MS - now;
                 if (comp < 16) comp = 16;
                 if (comp < next) next = comp;
             }
@@ -6557,7 +6558,7 @@ int app_sim_screen(const char *name)
     if (!strcmp(name, "lp")) {
         if (g_car_n > 0) {
             g_lp_state = 1; g_lp_code = 57; g_lp_app = g_car_ids[0];
-            g_lp_surface = 1; g_lp_t0 = now - 1600; g_lp_ui_next = now;
+            g_lp_surface = 1; g_lp_t0 = now - LP_APP_MS / 2; g_lp_ui_next = now;
         }
         return 1;
     }
