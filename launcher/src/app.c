@@ -1157,6 +1157,38 @@ static int carousel_move(int app_idx, int dir)
     return 1;
 }
 
+/* Move Position mode wraps across the ends: first <- -> last, last -> -> first. */
+static int move_mode_shift(int app_idx, int dir)
+{
+    int at = car_index_of(app_idx);
+    if (at < 0 || g_car_n <= 0) return 0;
+    int n = g_car_n;
+    if ((dir < 0 && at == 0) || (dir > 0 && at == n - 1)) {
+        if (n <= 1) return 0;
+        int app = g_car_ids[at];
+        if (dir < 0) {
+            for (int i = 0; i < n - 1; i++) g_car_ids[i] = g_car_ids[i + 1];
+            g_car_ids[n - 1] = app;
+            at = n - 1;
+        } else {
+            for (int i = n - 1; i > 0; i--) g_car_ids[i] = g_car_ids[i - 1];
+            g_car_ids[0] = app;
+            at = 0;
+        }
+        g_home_target = at;
+        g_home_sel = at;
+        g_car_pos = (float)at;
+        g_car_start = (float)at;
+        g_car_anim = 0;
+        g_car_vel = 0;
+        return 1;
+    }
+    if (!carousel_move(app_idx, dir)) return 0;
+    at = car_index_of(app_idx);
+    if (at >= 0) { g_home_target = at; g_home_sel = at; }
+    return 1;
+}
+
 static void home_overlay_reset(void);
 static void home_activate(int idx, long long now);
 
@@ -2034,10 +2066,10 @@ static void draw_app_icon(const GfxImage *im, float x, float y, float w, float h
 }
 
 #define DRAWER_LABEL_MAXW 53.0f
-static void draw_drawer_label(float cx, float cy, const char *s, uint16_t col, long long now)
+static void draw_drawer_label(float cx, float cy, const char *s, uint16_t col, long long now, int selected)
 {
     float tw = (float)gfx_text_w(s, UI_FS);
-    if (tw <= DRAWER_LABEL_MAXW) {
+    if (tw <= DRAWER_LABEL_MAXW || !selected) {
         draw_text_fit_cy((int)cx, cy, s, UI_FS, DRAWER_LABEL_MAXW, col, 255, 1);
         return;
     }
@@ -2059,17 +2091,10 @@ static int drawer_marquee_active(void)
     int n = drawer_count();
     if (n <= 0) return 0;
     int sel = clampi(g_drawer_sel, 0, n - 1);
-    int page = sel / 10;
-    int start = page * 10;
-    for (int i = 0; i < 10; i++) {
-        int idx = start + i;
-        if (idx >= n) break;
-        int app = drawer_app_at(idx);
-        if (app < 0) continue;
-        const AppEntry *a = &g_apps[app];
-        if ((float)gfx_text_w(app_display_name(a), UI_FS) > DRAWER_LABEL_MAXW + 0.5f) return 1;
-    }
-    return 0;
+    int app = drawer_app_at(sel);
+    if (app < 0) return 0;
+    const AppEntry *a = &g_apps[app];
+    return (float)gfx_text_w(app_display_name(a), UI_FS) > DRAWER_LABEL_MAXW + 0.5f;
 }
 
 static void draw_drawer_overlay(long long now)
@@ -2124,7 +2149,7 @@ static void draw_drawer_overlay(long long now)
         float isz = 27.0f;
         if (im) draw_app_icon(im, cx - isz * 0.5f, ry + 3.0f, isz, isz, 255);
         else gfx_rrect(cx - 13.5f, ry + 3.0f, 27.0f, 27.0f, 5.0f, C_HL, 255);
-        draw_drawer_label(cx, ry + 36.2f, app_display_name(a), is_sel ? C_TEXT : C_DIM, now);
+        draw_drawer_label(cx, ry + 36.2f, app_display_name(a), is_sel ? C_TEXT : C_DIM, now, is_sel);
     }
 }
 
@@ -2319,8 +2344,8 @@ static void render_home(long long now)
     }
     if (g_move_mode) {
         Hint lh[] = { { IC_ARROW_LEFT, "", "" }, { IC_ARROW_RIGHT, "", L("移动", "Move") } };
-        Hint rh[] = { { 0, "OK", L("放下", "Drop") }, { 0, "Esc", L("取消", "Cancel") } };
-        draw_bottom(lh, 2, rh, 2);
+        Hint rh[] = { { 0, "OK", L("放下", "Drop") }, { 0, "Del", L("删除", "Delete") }, { 0, "Esc", L("取消", "Cancel") } };
+        draw_bottom(lh, 2, rh, 3);
         return;
     }
     if (g_bar_edit_open) { draw_bar_edit(); return; }
@@ -4238,11 +4263,26 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
         if (g_move_mode) {
             if ((left || right) && (press == 1 || press == 2)) {
                 int dir = right ? 1 : -1;
-                if (carousel_move(g_move_app, dir)) {
-                    int at = car_index_of(g_move_app);
-                    if (at >= 0) { g_home_target = at; g_home_sel = at; }
-                } else {
-                    audio_play(SND_BLOCKED);
+                if (!move_mode_shift(g_move_app, dir)) audio_play(SND_BLOCKED);
+                return 1;
+            }
+            if ((code == 14 || code == 111) && press == 1) {
+                int ai = g_move_app;
+                if (ai >= 0 && car_index_of(ai) >= 0) {
+                    carousel_remove(ai);
+                    g_move_mode = 0; g_move_app = -1;
+                    if (g_car_n > 0) {
+                        if (g_home_target < 0) g_home_target = 0;
+                        if (g_home_target >= g_car_n) g_home_target = g_car_n - 1;
+                        g_home_sel = g_home_target;
+                        g_car_pos = (float)g_home_target;
+                        g_car_start = (float)g_home_target;
+                    }
+                    g_car_anim = 0; g_car_vel = 0;
+                    apps_state_save();
+                    rebuild_drawer();
+                    audio_play(SND_BACK);
+                    toast_set(now, "%s", L("已从滑动窗口移除", "Removed from carousel"));
                 }
                 return 1;
             }

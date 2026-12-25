@@ -66,13 +66,17 @@ The device build uses `aarch64-linux-gnu-gcc -static` and requires the
   closes; Left/Right and `OK` operate as usual; tap `Space` opens the same
   edit menu; `OK` opens the app. Holding `Space` starts Move Position only if
   the app is in the carousel, otherwise a toast asks to add it first.
+- Drawer labels: only the selected (highlighted) app scrolls its long name;
+  other long names are truncated with an ellipsis.
 - Drawer search & recents: type any printable character to filter all apps
   by name/file (case-insensitive); Backspace or Esc clears the query before
   closing; recently launched apps are moved to the front of the drawer. While
   a query is active, Space is a literal character. Search and recents live in
   the same full-app drawer; the carousel remains independently curated.
 - Move Position mode: the selected app stays centred while neighbours swap;
-  icons wiggle; footer shows Move / Drop / Cancel.
+  Left/Right wrap across the ends; Del removes the current app from the
+  carousel (the full drawer keeps it); icons wiggle; footer shows Move /
+  Drop / Del / Cancel.
 - Settings: arrow keys navigate (lists wrap around); Left/Right adjusts
   sliders/choices; `OK` confirms; Esc/Back returns.
 - Top bar: Left/Right cycles visible quick icons; `OK` opens the quick panel;
