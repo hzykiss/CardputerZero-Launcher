@@ -16,12 +16,16 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 
 #define MINIAUDIO_IMPLEMENTATION
 #define MA_NO_ENCODING
 #define MA_NO_GENERATION
 #define MA_NO_JACK
 #define MA_NO_ALSA
+#define MA_NO_FLAC
 #if defined(__GNUC__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-function"
@@ -46,6 +50,7 @@ typedef struct {
     unsigned char *pcm[SND_COUNT];
     ma_uint64 frames[SND_COUNT];
     int decoded[SND_COUNT];
+    int owns[SND_COUNT];
     ma_audio_buffer buffer[SND_COUNT][AUDIO_VOICES];
     ma_sound sound[SND_COUNT][AUDIO_VOICES];
     int buffer_ok[SND_COUNT][AUDIO_VOICES];
@@ -84,6 +89,23 @@ static AudioState A = {
     .ready = 0,
 };
 
+static void setup_voices(int i)
+{
+    if (!A.engine_ok || !A.decoded[i] || A.buffer_ok[i][0]) return;
+    for (int v = 0; v < AUDIO_VOICES; v++) {
+        ma_audio_buffer_config bcfg = ma_audio_buffer_config_init(
+            ma_format_f32, AUDIO_CHANNELS, A.frames[i], A.pcm[i], NULL);
+        bcfg.sampleRate = AUDIO_RATE;
+        if (ma_audio_buffer_init(&bcfg, &A.buffer[i][v]) != MA_SUCCESS) continue;
+        A.buffer_ok[i][v] = 1;
+        if (ma_sound_init_from_data_source(&A.engine,
+                (ma_data_source *)&A.buffer[i][v],
+                MA_SOUND_FLAG_NO_SPATIALIZATION, NULL, &A.sound[i][v]) == MA_SUCCESS) {
+            A.sound_ok[i][v] = 1;
+        }
+    }
+}
+
 static int open_engine(void)
 {
     if (A.engine_ok) return 1;
@@ -104,19 +126,7 @@ static int open_engine(void)
     }
     A.engine_ok = 1;
     for (int i = 0; i < SND_COUNT; i++) {
-        if (!A.decoded[i]) continue;
-        for (int v = 0; v < AUDIO_VOICES; v++) {
-            ma_audio_buffer_config bcfg = ma_audio_buffer_config_init(
-                ma_format_f32, AUDIO_CHANNELS, A.frames[i], A.pcm[i], NULL);
-            bcfg.sampleRate = AUDIO_RATE;
-            if (ma_audio_buffer_init(&bcfg, &A.buffer[i][v]) != MA_SUCCESS) continue;
-            A.buffer_ok[i][v] = 1;
-            if (ma_sound_init_from_data_source(&A.engine,
-                    (ma_data_source *)&A.buffer[i][v],
-                    MA_SOUND_FLAG_NO_SPATIALIZATION, NULL, &A.sound[i][v]) == MA_SUCCESS) {
-                A.sound_ok[i][v] = 1;
-            }
-        }
+        if (A.decoded[i]) setup_voices(i);
     }
     return 1;
 }
@@ -144,31 +154,39 @@ static void close_engine(void)
     }
 }
 
-static int decode_all(void)
+static int decode_one(int i)
 {
-    int decoded_any = 0;
-    for (int i = 0; i < SND_COUNT; i++) {
-        char path[768];
-        snprintf(path, sizeof(path), "%s/share/audio/%s", A.root, A.names[i]);
-        ma_decoder_config dcfg = ma_decoder_config_init(ma_format_f32, AUDIO_CHANNELS, AUDIO_RATE);
-        ma_uint64 frames = 0;
-        void *data = NULL;
-        if (ma_decode_file(path, &dcfg, &frames, &data) != MA_SUCCESS || !data || frames == 0) {
-            if (data) ma_free(data, NULL);
-            continue;
+    if (i < 0 || i >= SND_COUNT) return 0;
+    if (A.decoded[i]) return 1;
+    /* Several slots point at the same official file (key_back.wav x4). */
+    for (int j = 0; j < i; j++) {
+        if (A.decoded[j] && strcmp(A.names[j], A.names[i]) == 0) {
+            A.pcm[i] = A.pcm[j];
+            A.frames[i] = A.frames[j];
+            A.owns[i] = 0;
+            A.decoded[i] = 1;
+            return 1;
         }
-        size_t bytes = (size_t)frames * AUDIO_CHANNELS * sizeof(float);
-        unsigned char *copy = (unsigned char *)malloc(bytes);
-        if (!copy) { ma_free(data, NULL); continue; }
-        memcpy(copy, data, bytes);
-        ma_free(data, NULL);
-        A.pcm[i] = copy;
-        A.frames[i] = frames;
-        A.decoded[i] = 1;
-
-        decoded_any = 1;
     }
-    return decoded_any;
+    char path[768];
+    snprintf(path, sizeof(path), "%s/share/audio/%s", A.root, A.names[i]);
+    ma_decoder_config dcfg = ma_decoder_config_init(ma_format_f32, AUDIO_CHANNELS, AUDIO_RATE);
+    ma_uint64 frames = 0;
+    void *data = NULL;
+    if (ma_decode_file(path, &dcfg, &frames, &data) != MA_SUCCESS || !data || frames == 0) {
+        if (data) ma_free(data, NULL);
+        return 0;
+    }
+    size_t bytes = (size_t)frames * AUDIO_CHANNELS * sizeof(float);
+    unsigned char *copy = (unsigned char *)malloc(bytes);
+    if (!copy) { ma_free(data, NULL); return 0; }
+    memcpy(copy, data, bytes);
+    ma_free(data, NULL);
+    A.pcm[i] = copy;
+    A.frames[i] = frames;
+    A.owns[i] = 1;
+    A.decoded[i] = 1;
+    return 1;
 }
 
 static void play_index(int i)
@@ -200,10 +218,20 @@ static void play_index(int i)
 static void *audio_worker(void *arg)
 {
     (void)arg;
-    int have_audio = decode_all();
-    int decoded_count = 0;
-    for (int i = 0; i < SND_COUNT; i++) if (A.decoded[i]) decoded_count++;
-    fprintf(stderr, "[audio] decoded %d/%d official sounds from %s\n", decoded_count, SND_COUNT, A.root);
+    /* Decode only the startup cue and the tiny key click up front; the
+     * remaining cues are decoded lazily the first time they are played. */
+    decode_one(SND_STARTUP);
+    decode_one(SND_SWITCH);
+#if defined(__GLIBC__)
+    malloc_trim(0);
+#endif
+    int have_audio = A.decoded[SND_STARTUP] || A.decoded[SND_SWITCH];
+    fprintf(stderr, "[audio] eager decoded %d/%d official sounds from %s (lazy rest)\n",
+            A.decoded[SND_STARTUP] + A.decoded[SND_SWITCH], SND_COUNT, A.root);
+    if (!have_audio) {
+        /* Startup sound missing: try any cue so engine still comes up. */
+        for (int i = 0; i < SND_COUNT; i++) if (decode_one(i)) { have_audio = 1; break; }
+    }
     if (!have_audio) return NULL;
 
     /* PipeWire/Pulse may come up a little after the tty1 login shell starts
@@ -233,7 +261,13 @@ static void *audio_worker(void *arg)
         id = A.queue[A.qhead];
         A.qhead = (A.qhead + 1) % AUDIO_QUEUE;
         pthread_mutex_unlock(&A.lock);
-        if (atomic_load(&A.enabled)) play_index(id);
+        if (atomic_load(&A.enabled) && id >= 0 && id < SND_COUNT) {
+            if (!A.decoded[id]) decode_one(id);
+            if (A.decoded[id]) {
+                setup_voices(id);
+                play_index(id);
+            }
+        }
     }
     return NULL;
 }
@@ -247,7 +281,17 @@ void audio_init(const char *asset_root)
     A.quit = 0;
     atomic_store(&A.enabled, 1);
     atomic_store(&A.ready, 0);
-    if (pthread_create(&A.thread, NULL, audio_worker, NULL) != 0) return;
+#if defined(__GLIBC__)
+    /* Keep decoded PCM in the single main malloc arena instead of leaving
+     * a per-thread 64 MB arena reservation behind. */
+    mallopt(M_ARENA_MAX, 1);
+#endif
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 512 * 1024);
+    int rc = pthread_create(&A.thread, &attr, audio_worker, NULL);
+    pthread_attr_destroy(&attr);
+    if (rc != 0) return;
     A.started = 1;
 }
 
@@ -291,7 +335,10 @@ void audio_shutdown(void)
     A.started = 0;
     close_engine();
     for (int i = 0; i < SND_COUNT; i++) {
-        free(A.pcm[i]);
+        if (A.owns[i]) free(A.pcm[i]);
         A.pcm[i] = NULL;
+        A.frames[i] = 0;
+        A.decoded[i] = 0;
+        A.owns[i] = 0;
     }
 }

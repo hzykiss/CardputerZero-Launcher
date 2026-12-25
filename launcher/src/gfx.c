@@ -1,9 +1,13 @@
 #include "gfx.h"
 
+#include <fcntl.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
@@ -535,39 +539,53 @@ static int g_font_fb2_ok = 0;
 static unsigned char *g_ttf = NULL;
 static unsigned char *g_ttf_fb = NULL;
 static unsigned char *g_ttf_fb2 = NULL;
+static size_t g_ttf_len = 0, g_ttf_fb_len = 0, g_ttf_fb2_len = 0;
+static char g_fb2_path[1024] = "";
 static int g_ascent = 0, g_descent = 0, g_linegap = 0;
 static void glyph_cache_clear(void);
 
+/* Font files are mapped read-only instead of copied into the heap: the
+ * glyph tables are demand-paged and the pages stay reclaimable. */
+static void font_unmap(unsigned char **buf, size_t *len)
+{
+    if (*buf && *len) munmap(*buf, *len);
+    *buf = NULL;
+    *len = 0;
+}
+
 static int font_load_buf(const char *path, stbtt_fontinfo *fi, unsigned char **outbuf,
-                         int *asc, int *desc, int *gap)
+                         size_t *outlen, int *asc, int *desc, int *gap)
 {
     if (!path || !*path) return -1;
-    FILE *f = fopen(path, "rb");
-    if (!f) return -1;
-    fseek(f, 0, SEEK_END);
-    long sz = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (sz <= 0) { fclose(f); return -1; }
-    unsigned char *buf = (unsigned char *)malloc((size_t)sz + 1);
-    if (!buf) { fclose(f); return -1; }
-    if (fread(buf, 1, (size_t)sz, f) != (size_t)sz) { fclose(f); free(buf); return -1; }
-    fclose(f);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size <= 0) { close(fd); return -1; }
+    size_t sz = (size_t)st.st_size;
+    unsigned char *buf = (unsigned char *)mmap(NULL, sz, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (buf == MAP_FAILED) return -1;
     int off = stbtt_GetFontOffsetForIndex(buf, 0);
-    if (off < 0 || !stbtt_InitFont(fi, buf, off)) { free(buf); return -1; }
+    if (off < 0 || !stbtt_InitFont(fi, buf, off)) { munmap(buf, sz); return -1; }
     stbtt_GetFontVMetrics(fi, asc, desc, gap);
-    if (*outbuf) free(*outbuf);
+    font_unmap(outbuf, outlen);
     *outbuf = buf;
+    *outlen = sz;
     return 0;
 }
+
+static int fallback2_ensure(void);
 
 int gfx_font_load(const char *path)
 {
     stbtt_fontinfo tmp;
     unsigned char *buf = g_ttf;
+    size_t len = g_ttf_len;
     int asc = g_ascent, desc = g_descent, gap = g_linegap;
-    if (font_load_buf(path, &tmp, &buf, &asc, &desc, &gap) != 0) return -1;
+    if (font_load_buf(path, &tmp, &buf, &len, &asc, &desc, &gap) != 0) return -1;
     g_font = tmp;
     g_ttf = buf;
+    g_ttf_len = len;
     g_ascent = asc;
     g_descent = desc;
     g_linegap = gap;
@@ -580,31 +598,58 @@ int gfx_font_set_fallback(const char *path)
 {
     stbtt_fontinfo tmp;
     unsigned char *buf = g_ttf_fb;
+    size_t len = g_ttf_fb_len;
     int asc = 0, desc = 0, gap = 0;
-    if (font_load_buf(path, &tmp, &buf, &asc, &desc, &gap) != 0) {
+    if (font_load_buf(path, &tmp, &buf, &len, &asc, &desc, &gap) != 0) {
         g_font_fb_ok = 0;
         return -1;
     }
     g_font_fb = tmp;
     g_ttf_fb = buf;
+    g_ttf_fb_len = len;
     g_font_fb_ok = 1;
     glyph_cache_clear();
     return 0;
 }
 
-int gfx_font_set_fallback2(const char *path)
+/* Secondary fallback (Nerd symbols) is only loaded when a glyph actually
+ * needs it, so terminals with plenty of CJK/ASCII text never touch it. */
+static int fallback2_ensure(void)
 {
+    if (g_font_fb2_ok) return 1;
+    if (!g_fb2_path[0]) return 0;
     stbtt_fontinfo tmp;
     unsigned char *buf = g_ttf_fb2;
+    size_t len = g_ttf_fb2_len;
     int asc = 0, desc = 0, gap = 0;
-    if (font_load_buf(path, &tmp, &buf, &asc, &desc, &gap) != 0) {
+    if (font_load_buf(g_fb2_path, &tmp, &buf, &len, &asc, &desc, &gap) != 0) {
         g_font_fb2_ok = 0;
-        return -1;
+        return 0;
     }
     g_font_fb2 = tmp;
     g_ttf_fb2 = buf;
+    g_ttf_fb2_len = len;
     g_font_fb2_ok = 1;
-    glyph_cache_clear();
+    return 1;
+}
+
+int gfx_font_set_fallback2(const char *path)
+{
+    int changed = 0;
+    if (path && *path) {
+        if (strcmp(g_fb2_path, path) != 0) changed = 1;
+        snprintf(g_fb2_path, sizeof(g_fb2_path), "%s", path);
+    } else {
+        if (g_fb2_path[0]) changed = 1;
+        g_fb2_path[0] = 0;
+    }
+    if (changed) {
+        font_unmap(&g_ttf_fb2, &g_ttf_fb2_len);
+        g_font_fb2_ok = 0;
+        glyph_cache_clear();
+    }
+    /* Loaded lazily on first missing glyph (or immediately only if empty). */
+    if (!g_fb2_path[0]) return -1;
     return 0;
 }
 
@@ -614,7 +659,7 @@ typedef struct {
     float adv;
     unsigned char *bm;
 } Glyph;
-#define GCACHE 4096
+#define GCACHE 1024
 static Glyph g_gcache[GCACHE];
 
 static void glyph_cache_clear(void)
@@ -652,33 +697,42 @@ static Glyph *glyph_get(uint32_t cp, float px)
     if (sq > 511) sq = 511;
     uint32_t key = (cp << 9) | (uint32_t)sq;
     uint32_t h = (key * 2654435761u) & (GCACHE - 1);
+    Glyph *g = NULL;
     for (int i = 0; i < GCACHE; i++) {
-        Glyph *g = &g_gcache[(h + i) & (GCACHE - 1)];
-        if (g->key == key) return g;
-        if (g->key == 0) {
-            stbtt_fontinfo *fi = &g_font;
-            if (stbtt_FindGlyphIndex(&g_font, (int)cp) == 0) {
-                if (g_font_fb_ok && stbtt_FindGlyphIndex(&g_font_fb, (int)cp) != 0)
-                    fi = &g_font_fb;
-                else if (g_font_fb2_ok && stbtt_FindGlyphIndex(&g_font_fb2, (int)cp) != 0)
-                    fi = &g_font_fb2;
-            }
-            float scale = stbtt_ScaleForPixelHeight(fi, (float)sq / 4.0f);
-            int adv = 0, lsb = 0;
-            stbtt_GetCodepointHMetrics(fi, (int)cp, &adv, &lsb);
-            g->key = key;
-            g->adv = adv * scale;
-            g->w = g->h = g->xoff = g->yoff = 0;
-            g->bm = NULL;
-            if (cp >= 32) {
-                int w = 0, hh = 0, xo = 0, yo = 0;
-                unsigned char *bm = stbtt_GetCodepointBitmap(fi, 0, scale, (int)cp, &w, &hh, &xo, &yo);
-                g->w = w; g->h = hh; g->xoff = xo; g->yoff = yo; g->bm = bm;
-            }
-            return g;
-        }
+        Glyph *p = &g_gcache[(h + i) & (GCACHE - 1)];
+        if (p->key == key) return p;
+        if (p->key == 0) { g = p; break; }
     }
-    return NULL;
+    if (!g) {
+        /* Cache full: recycle the hash slot (glyph bitmaps are only used
+         * during the current draw call, so eviction is always safe). */
+        g = &g_gcache[h];
+        if (g->bm) stbtt_FreeBitmap(g->bm, NULL);
+        memset(g, 0, sizeof(*g));
+    }
+    stbtt_fontinfo *fi = &g_font;
+    if (stbtt_FindGlyphIndex(&g_font, (int)cp) == 0) {
+        int found = 0;
+        if (g_font_fb_ok && stbtt_FindGlyphIndex(&g_font_fb, (int)cp) != 0) {
+            fi = &g_font_fb;
+            found = 1;
+        }
+        if (!found && fallback2_ensure() && stbtt_FindGlyphIndex(&g_font_fb2, (int)cp) != 0)
+            fi = &g_font_fb2;
+    }
+    float scale = stbtt_ScaleForPixelHeight(fi, (float)sq / 4.0f);
+    int adv = 0, lsb = 0;
+    stbtt_GetCodepointHMetrics(fi, (int)cp, &adv, &lsb);
+    g->key = key;
+    g->adv = adv * scale;
+    g->w = g->h = g->xoff = g->yoff = 0;
+    g->bm = NULL;
+    if (cp >= 32) {
+        int w = 0, hh = 0, xo = 0, yo = 0;
+        unsigned char *bm = stbtt_GetCodepointBitmap(fi, 0, scale, (int)cp, &w, &hh, &xo, &yo);
+        g->w = w; g->h = hh; g->xoff = xo; g->yoff = yo; g->bm = bm;
+    }
+    return g;
 }
 
 int gfx_text_w(const char *utf8, float px)

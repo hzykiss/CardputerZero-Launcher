@@ -16,6 +16,10 @@ A lightweight framebuffer launcher replacement for M5Stack Cardputer Zero.
 - Top-bar quick settings (brightness, volume, Bluetooth, Wi-Fi, battery,
   power, clock/calendar) with configurable icon order and visibility
 - Multiple font profiles, dark/light themes, icon styles and 100–300% UI scale
+- Memory-lean runtime: fonts are mmap'd/lazily mapped, fallback fonts and large
+  app icons load on demand, glyphs are lazily rasterized with a bounded cache,
+  and audio decodes 9 bundled sounds deduplicated/on demand (about 2.3 MB of
+  launcher RSS before libraries; ~8.9 MB total RSS on the Cardputer Zero)
 - Host simulator for screenshots and UI testing
 
 ## Layout

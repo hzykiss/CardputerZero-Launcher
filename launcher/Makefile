@@ -21,8 +21,8 @@ APP_VERSION ?= $(BUILD_STAMP).r$(GIT_COUNT)+$(if $(strip $(GIT_SHA)),$(GIT_SHA),
 endif
 
 CFLAGS  ?= -O2 -std=gnu11 -Wall -Wextra -Wno-unused-parameter
-CFLAGS  += -Isrc -Ithird_party -DZERO_VERSION='"$(APP_VERSION)"'
-LDLIBS  += -lm -ldl -lpthread
+CFLAGS  += -ffunction-sections -fdata-sections -Isrc -Ithird_party -DZERO_VERSION='"$(APP_VERSION)"'
+LDLIBS  += -Wl,--gc-sections -lm -ldl -lpthread
 
 HOST_BIN := build/launcher-host
 DEV_BIN  := build/zero-launcher

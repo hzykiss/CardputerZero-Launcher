@@ -693,8 +693,17 @@ static void resolve_icon(AppEntry *a)
 
 static void app_images_load(AppEntry *a)
 {
-    if (!a->big) a->big = gfx_image_load(a->icon_path, 64);
+    /* Small icons cover drawings and the app drawer; the 64px variant is
+     * only loaded on demand when an app is drawn large in the carousel. */
     if (!a->small) a->small = gfx_image_load(a->icon_path, 40);
+}
+
+static const GfxImage *app_big_ensure(const AppEntry *a)
+{
+    if (!a || !a->icon_path[0]) return NULL;
+    AppEntry *m = (AppEntry *)(void *)a;
+    if (!m->big) m->big = gfx_image_load(m->icon_path, 64);
+    return m->big;
 }
 
 static void add_app(const char *name, const char *base, const char *exec, const char *icon, int is_settings, int term_mode)
@@ -2334,8 +2343,8 @@ static void render_home(long long now)
         }
         float isz = size * 0.80f;
         const AppEntry *a = &g_apps[g_car_ids[i]];
-        const GfxImage *im = (isz >= 38.0f) ? a->big : a->small;
-        if (!im) im = a->small ? a->small : a->big;
+        const GfxImage *im = (isz >= 38.0f) ? app_big_ensure(a) : a->small;
+        if (!im) im = a->small;
         if (im) {
             if (g_move_mode) {
                 float ang = 5.5f * sinf((float)now * 0.011f + (float)i * 1.7f);
