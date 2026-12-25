@@ -347,11 +347,6 @@ static int g_storage_n = 0;
 static int g_storage_sel = 0;
 static char g_diag_path[256];
 static char g_tz_cur[48];
-/* single in-flight async command */
-enum { AJ_NONE = 0, AJ_WIFI_CONNECT, AJ_TIME_SET, AJ_BT_SCAN, AJ_BT_CONNECT, AJ_BT_DISCONNECT };
-static int g_aj_id = 0, g_aj_kind = 0, g_aj_idx = -1, g_aj_mode = 0;
-static char g_aj_arg[160];
-static char g_aj_pass[128];
 static char g_term_search[64];
 static int g_term_search_n = 0, g_term_search_on = 0, g_term_search_last_dir = 1;
 static AdbInfo g_adb;
@@ -2946,7 +2941,9 @@ static void open_diag(long long now)
 
 static void open_info(int kind, long long now)
 {
+    int keep_app = g_app_menu_app;
     home_overlay_reset();
+    if (kind == INFO_APP) g_app_menu_app = keep_app;
     if (kind == INFO_TIME) status_refresh_heavy(now, 1);
     else if (kind == INFO_BATTERY) status_refresh_light();
     else if (kind == INFO_ADB) sys_adb_status(&g_adb);
@@ -3535,84 +3532,25 @@ static void bt_filter_named_only(void)
     g_bt_n = w;
 }
 
-static void async_start(int kind, char *const argv[], int timeout_ms, const char *busy,
-                        int idx, const char *arg1, const char *arg2)
-{
-    if (g_aj_id) return;
-    g_aj_kind = kind; g_aj_idx = idx; g_aj_arg[0] = 0; g_aj_pass[0] = 0;
-    if (arg1) snprintf(g_aj_arg, sizeof(g_aj_arg), "%s", arg1);
-    if (arg2) snprintf(g_aj_pass, sizeof(g_aj_pass), "%s", arg2);
-    int id = sys_async_start(argv, timeout_ms);
-    if (id < 0) { g_aj_kind = AJ_NONE; toast_set(sys_now_ms(), "%s", L("无法启动任务", "Cannot start task")); return; }
-    g_aj_id = id; g_busy = busy;
-    if (sys_present_cb) sys_present_cb();
-}
-
-static void async_finish(long long now)
-{
-    if (!g_aj_id) return;
-    int rc = -1;
-    char out[8192];
-    out[0] = 0;
-    if (!sys_async_poll(g_aj_id, &rc, out, sizeof(out))) return;
-    g_aj_id = 0;
-    g_busy = NULL;
-    int kind = g_aj_kind;
-    g_aj_kind = AJ_NONE;
-    if (kind == AJ_WIFI_CONNECT) {
-        status_refresh_heavy(now, 1);
-        if (rc == 0) {
-            toast_set(now, L("已连接到 %s", "Connected to %s"), g_aj_arg);
-            wifi_reload();
-        } else {
-            toast_set(now, "%s", L("连接失败", "Connection failed"));
-        }
-    } else if (kind == AJ_BT_SCAN) {
-        g_bt_n = sys_bt_parse_output(out, g_bt, 24, g_aj_mode ? 0 : 1);
-        bt_filter_named_only();
-        g_bt_mode = g_aj_mode;
-        g_bt_sel = 0; g_bt_top = 0; g_bt_connected_idx = -1;
-        Page p;
-        memset(&p, 0, sizeof(p));
-        p.kind = PAGE_BT;
-        push_page(&p);
-    } else if (kind == AJ_BT_CONNECT) {
-        if (rc == 0) {
-            g_bt_connected_idx = g_aj_idx;
-            toast_set(now, L("已连接 %s", "Connected to %s"), g_aj_arg);
-        } else toast_set(now, "%s", L("连接失败", "Failed to connect"));
-        BtInfo bi;
-        if (sys_bt_info(&bi) == 0) g_s.bt = bi;
-    } else if (kind == AJ_BT_DISCONNECT) {
-        if (rc == 0) {
-            if (g_bt_connected_idx == g_aj_idx) g_bt_connected_idx = -1;
-            toast_set(now, L("已断开 %s", "Disconnected %s"), g_aj_arg);
-        } else toast_set(now, "%s", L("断开失败", "Failed to disconnect"));
-    }
-}
-
 static void open_bt_list(int scan, long long now)
 {
     home_overlay_reset();
-    if (g_sim) {
-        g_bt_n = sys_bt_scan(g_bt, 24, !scan);
-        bt_filter_named_only();
-        g_bt_mode = scan ? 1 : 0;
-        g_bt_sel = 0; g_bt_top = 0; g_bt_connected_idx = -1;
-        Page p;
-        memset(&p, 0, sizeof(p));
-        p.kind = PAGE_BT;
-        push_page(&p);
-        (void)now;
-        return;
+    if (scan) {
+        g_busy = L("正在扫描蓝牙设备…", "Scanning Bluetooth…");
+        if (sys_present_cb) sys_present_cb();
+        g_bt_n = sys_bt_scan(g_bt, 24, 0);
+        g_busy = NULL;
+    } else {
+        g_bt_n = sys_bt_scan(g_bt, 24, 1);
     }
-    g_aj_mode = scan ? 1 : 0;
-    static char *scan_argv[] = { "/bin/sh", "-c",
-        "bluetoothctl devices Paired; bluetoothctl --timeout 6 scan on", NULL };
-    static char *paired_argv[] = { "bluetoothctl", "devices", "Paired", NULL };
-    async_start(AJ_BT_SCAN, scan ? scan_argv : paired_argv, 10000,
-                scan ? L("正在扫描蓝牙设备…", "Scanning Bluetooth…") : L("正在读取蓝牙设备…", "Reading Bluetooth…"),
-                -1, NULL, NULL);
+    bt_filter_named_only();
+    g_bt_mode = scan ? 1 : 0;
+    g_bt_sel = 0; g_bt_top = 0; g_bt_connected_idx = -1;
+    Page p;
+    memset(&p, 0, sizeof(p));
+    p.kind = PAGE_BT;
+    push_page(&p);
+    (void)now;
 }
 
 static int days_in_month(int year, int mon)
@@ -3768,62 +3706,50 @@ static int confirm_execute(int action, long long now)
 /* ======================== wifi connect flow ======================== */
 static void do_wifi_connect(const char *ssid, const char *pass, long long now)
 {
-    if (g_sim) {
-        int rc = sys_wifi_connect(ssid, pass);
-        if (rc == 0) {
-            status_refresh_heavy(now, 1);
-            toast_set(now, L("已连接到 %s", "Connected to %s"), ssid);
-            wifi_reload();
-        } else toast_set(now, "%s", L("连接失败", "Connection failed"));
-        return;
+    g_busy = L("正在连接…", "Connecting…");
+    if (sys_present_cb) sys_present_cb();
+    int rc = sys_wifi_connect(ssid, pass);
+    g_busy = NULL;
+    if (rc == 0) {
+        status_refresh_heavy(now, 1);
+        toast_set(now, L("已连接到 %s", "Connected to %s"), ssid);
+        wifi_reload();
+    } else {
+        status_refresh_heavy(now, 1);
+        toast_set(now, "%s", L("连接失败", "Connection failed"));
     }
-    char *argv[14];
-    int k = 0;
-    argv[k++] = "nmcli";
-    argv[k++] = "--wait";
-    argv[k++] = "20";
-    argv[k++] = "device";
-    argv[k++] = "wifi";
-    argv[k++] = "connect";
-    argv[k++] = (char *)ssid;
-    if (pass && *pass) {
-        argv[k++] = "password";
-        argv[k++] = (char *)pass;
-    }
-    argv[k++] = "ifname";
-    argv[k++] = "wlan0";
-    argv[k] = NULL;
-    async_start(AJ_WIFI_CONNECT, argv, 26000, L("正在连接…", "Connecting…"), -1, ssid, NULL);
 }
 
 static void do_bt_connect(int idx, long long now)
 {
     if (idx < 0 || idx >= g_bt_n) return;
-    if (g_sim) {
+    g_busy = L("正在连接…", "Connecting…");
+    if (sys_present_cb) sys_present_cb();
+    int rc = sys_bt_connect(g_bt[idx].mac);
+    g_busy = NULL;
+    if (rc == 0) {
         g_bt_connected_idx = idx;
         toast_set(now, L("已连接 %s", "Connected to %s"), g_bt[idx].name);
-        BtInfo bi;
-        if (sys_bt_info(&bi) == 0) g_s.bt = bi;
-        return;
+    } else {
+        toast_set(now, "%s", L("连接失败", "Failed to connect"));
     }
-    char mac[32];
-    snprintf(mac, sizeof(mac), "%s", g_bt[idx].mac);
-    char *argv[] = { "bluetoothctl", "connect", mac, NULL };
-    async_start(AJ_BT_CONNECT, argv, 20000, L("正在连接…", "Connecting…"), idx, g_bt[idx].name, NULL);
+    BtInfo bi;
+    if (sys_bt_info(&bi) == 0) g_s.bt = bi;
 }
 
 static void do_bt_disconnect(int idx, long long now)
 {
     if (idx < 0 || idx >= g_bt_n) return;
-    if (g_sim) {
+    g_busy = L("正在断开…", "Disconnecting…");
+    if (sys_present_cb) sys_present_cb();
+    int rc = sys_bt_disconnect(g_bt[idx].mac);
+    g_busy = NULL;
+    if (rc == 0) {
         if (g_bt_connected_idx == idx) g_bt_connected_idx = -1;
         toast_set(now, L("已断开 %s", "Disconnected %s"), g_bt[idx].name);
-        return;
+    } else {
+        toast_set(now, "%s", L("断开失败", "Failed to disconnect"));
     }
-    char mac[32];
-    snprintf(mac, sizeof(mac), "%s", g_bt[idx].mac);
-    char *argv[] = { "bluetoothctl", "disconnect", mac, NULL };
-    async_start(AJ_BT_DISCONNECT, argv, 15000, L("正在断开…", "Disconnecting…"), idx, g_bt[idx].name, NULL);
 }
 
 static void do_wifi_activate(const WifiSaved *ws, long long now)
@@ -5275,7 +5201,6 @@ static int longpress_ring_active(long long *t0, int *dur)
 int app_tick(long long now)
 {
     int dirty = 0;
-    async_finish(now);
     if (g_move_mode) dirty = 1;
     if (g_drawer_open && !g_app_menu_open && drawer_marquee_active()) dirty = 1;
     if (g_car_anim) {

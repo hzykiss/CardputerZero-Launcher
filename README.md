@@ -86,10 +86,8 @@ The device build uses `aarch64-linux-gnu-gcc -static` and requires the
   boot time, battery health/power, network, timezone, config and recent log),
   and Date/Time → Time Zone. App menu (Space) now also has App Details and
   Uninstall for external apps.
-- Async backend: Wi-Fi connect and Bluetooth scan/connect/disconnect now run
-  as timed background jobs with a busy indicator instead of blocking input;
-  the framebuffer flush copies only changed scanline spans (`ZERO_FB_FULL=1`
-  forces full refresh).
+- Framebuffer: the flush copies only changed scanline spans
+  (`ZERO_FB_FULL=1` forces a full refresh).
 - Top bar: Left/Right cycles visible quick icons; `OK` opens the quick panel;
   Esc closes. Quick panels: brightness/volume sliders, Wi-Fi power/networks,
   Bluetooth power/paired/scan, battery info, power actions, clock/calendar.

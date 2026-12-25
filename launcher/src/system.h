@@ -195,13 +195,6 @@ void sys_account_info(char *user, size_t un, char *host, size_t hn);
 int  sys_adb_status(AdbInfo *out);
 int  sys_adb_set(int on);
 
-/* async background commands (non-blocking; poll from app_tick) */
-int  sys_async_start(char *const argv[], int timeout_ms);
-/* returns 1 when finished (writes rc + output copy), 0 while running */
-int  sys_async_poll(int id, int *rc, char *out, size_t cap);
-void sys_async_cancel(int id);
-int  sys_bt_parse_output(const char *out, BtDev *devs, int max, int paired_only);
-
 /* storage / USB management */
 int  sys_storage_list(char lines[][96], int max);
 int  sys_usb_list(char lines[][96], int max);

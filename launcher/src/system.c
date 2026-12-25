@@ -116,7 +116,6 @@ int sys_write_int_file(const char *path, int val)
     return rc > 0 ? 0 : -1;
 }
 
-static int job_note_reaped(pid_t pid, int st);
 void sys_reap(void)
 {
     if (g_sim) return;
@@ -124,7 +123,6 @@ void sys_reap(void)
     for (;;) {
         pid_t p = waitpid(-1, &st, WNOHANG);
         if (p <= 0) break;
-        job_note_reaped(p, st);
     }
 }
 
@@ -1463,138 +1461,6 @@ int sys_launch(const char *cmd)
     return -1;
 }
 
-/* ---------------- async command jobs ---------------- */
-#define SYS_ASYNC_MAX 4
-typedef struct {
-    int used;
-    pid_t pid;
-    int fd;
-    int reaped;
-    int status;
-    int timeout_ms;
-    long long deadline;
-    char out[768];
-    size_t len;
-} SysJob;
-static SysJob g_jobs[SYS_ASYNC_MAX];
-
-static int job_reap_poll(SysJob *j, int block)
-{
-    if (!j || !j->used) return 0;
-    if (!j->reaped) {
-        int st = 0;
-        pid_t w = waitpid(j->pid, &st, block ? 0 : WNOHANG);
-        if (w == j->pid) { j->reaped = 1; j->status = st; }
-        else if (w < 0 && errno != EINTR) { j->reaped = 1; j->status = 1 << 8; }
-    }
-    return j->reaped;
-}
-
-static void job_drain(SysJob *j)
-{
-    if (!j || j->fd < 0) return;
-    for (;;) {
-        ssize_t n = read(j->fd, j->out + j->len, sizeof(j->out) - 1 - j->len);
-        if (n > 0) { j->len += (size_t)n; j->out[j->len] = 0; continue; }
-        if (n == 0) { close(j->fd); j->fd = -1; break; }
-        if (errno == EINTR) continue;
-        break; /* EAGAIN or error */
-    }
-}
-
-int sys_async_start(char *const argv[], int timeout_ms)
-{
-    if (!argv || !argv[0]) return -1;
-    if (g_sim) return -1;
-    if (timeout_ms <= 0) timeout_ms = 8000;
-    int slot = -1;
-    for (int i = 0; i < SYS_ASYNC_MAX; i++) if (!g_jobs[i].used) { slot = i; break; }
-    if (slot < 0) return -1;
-    int pfd[2];
-    if (pipe(pfd) != 0) return -1;
-    pid_t pid = fork();
-    if (pid < 0) { close(pfd[0]); close(pfd[1]); return -1; }
-    if (pid == 0) {
-        setpgid(0, 0);
-        close(pfd[0]);
-        dup2(pfd[1], STDOUT_FILENO);
-        close(pfd[1]);
-        int dn = open("/dev/null", O_RDWR);
-        if (dn >= 0) { dup2(dn, STDIN_FILENO); dup2(dn, STDERR_FILENO); if (dn > 2) close(dn); }
-        setenv("LC_ALL", "C", 1);
-        execvp(argv[0], argv);
-        _exit(127);
-    }
-    close(pfd[1]);
-    int fl = fcntl(pfd[0], F_GETFL, 0);
-    if (fl >= 0) fcntl(pfd[0], F_SETFL, fl | O_NONBLOCK);
-    SysJob *j = &g_jobs[slot];
-    memset(j, 0, sizeof(*j));
-    j->used = 1; j->pid = pid; j->fd = pfd[0]; j->timeout_ms = timeout_ms;
-    j->deadline = mono_ms() + timeout_ms;
-    return slot + 1;
-}
-
-int sys_async_poll(int id, int *rc, char *out, size_t cap)
-{
-    int slot = id - 1;
-    if (slot < 0 || slot >= SYS_ASYNC_MAX || !g_jobs[slot].used) {
-        if (rc) *rc = 0;
-        if (out && cap) out[0] = 0;
-        return 1;
-    }
-    SysJob *j = &g_jobs[slot];
-    job_drain(j);
-    int done = job_reap_poll(j, 0);
-    if (!done && mono_ms() >= j->deadline) {
-        kill(-j->pid, SIGKILL);
-        kill(j->pid, SIGKILL);
-        job_reap_poll(j, 1);
-        job_drain(j);
-        j->status = 124 << 8;
-        done = 1;
-    }
-    if (!done) return 0;
-    job_drain(j);
-    int code = 1;
-    if (WIFEXITED(j->status)) code = WEXITSTATUS(j->status);
-    else if (WIFSIGNALED(j->status)) code = 128 + WTERMSIG(j->status);
-    if (rc) *rc = code;
-    if (out && cap) {
-        size_t n = j->len < cap - 1 ? j->len : cap - 1;
-        memcpy(out, j->out, n);
-        out[n] = 0;
-    }
-    if (j->fd >= 0) close(j->fd);
-    j->used = 0;
-    return 1;
-}
-
-void sys_async_cancel(int id)
-{
-    int slot = id - 1;
-    if (slot < 0 || slot >= SYS_ASYNC_MAX || !g_jobs[slot].used) return;
-    SysJob *j = &g_jobs[slot];
-    kill(-j->pid, SIGTERM);
-    kill(j->pid, SIGKILL);
-    job_reap_poll(j, 1);
-    if (j->fd >= 0) close(j->fd);
-    j->used = 0;
-}
-
-/* let sys_reap() notice async children without stealing their exit status */
-static int job_note_reaped(pid_t pid, int st)
-{
-    for (int i = 0; i < SYS_ASYNC_MAX; i++) {
-        if (g_jobs[i].used && !g_jobs[i].reaped && g_jobs[i].pid == pid) {
-            g_jobs[i].reaped = 1;
-            g_jobs[i].status = st;
-            return 1;
-        }
-    }
-    return 0;
-}
-
 /* ---------------- battery details / timezone ---------------- */
 int sys_timezone_set(const char *tz)
 {
@@ -1767,16 +1633,6 @@ int sys_diag_export(char *path, size_t pn, const char *extra)
     if (ln > 1200) memmove(logbuf, logbuf + ln - 1200, 1201);
     snprintf(body + off, sizeof(body) - (size_t)off, "%s\n", logbuf);
     return sys_write_file(path, body);
-}
-
-int sys_bt_parse_output(const char *out, BtDev *devs, int max, int paired_only)
-{
-    if (!out || !devs || max <= 0) return 0;
-    int n = 0;
-    char copy[8192];
-    snprintf(copy, sizeof(copy), "%s", out);
-    parse_bt_lines(copy, devs, &n, max, paired_only);
-    return n;
 }
 
 int sys_app_uninstall(const char *desktop_file)
