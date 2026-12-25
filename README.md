@@ -79,10 +79,10 @@ The device build uses `aarch64-linux-gnu-gcc -static` and requires the
   carousel (the full drawer keeps it); icons wiggle; footer shows Move /
   Drop / Del / Cancel.
 - Settings: arrow keys navigate (lists wrap around); Left/Right adjusts
-  sliders/toggles/choices, and Right directly opens or runs any item showing
-  a `>` arrow (submenu/choice/text/action); `OK` confirms; Esc/Back returns.
-  UI scale moves 1% per tap (100–300%, any integer) and 5% per held-key
-  repeat, with a percentage OSD.
+  sliders/toggles/choices. In settings menus and every nested submenu, Right
+  enters/confirms the highlighted category, page, choice, text or action just
+  like `OK`; Esc/Back returns. UI scale moves 1% per tap (100–300%, any
+  integer) and 5% per held-key repeat, with a percentage OSD.
 - Storage & USB, diagnostics, timezone: Settings → System has a Storage & USB
   page (df/USB list; `R` refresh, `L` clean logs, `C` clean cache, `U` safely
   unmount USB), an Export Diagnostics action (writes `~/zero-diag-*.txt` with

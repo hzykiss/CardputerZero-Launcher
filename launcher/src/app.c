@@ -4927,7 +4927,11 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
             if (p->sel >= p->top + UI_ROWS) p->top = p->sel - UI_ROWS + 1;
             return 1;
         }
-        if (enter) { open_items(p->sel, now); return 1; }
+        if (enter || (right && press == 1)) {
+            if (code == 106 || code == 46) { g_held_key = 0; g_held_count = 0; }
+            open_items(p->sel, now);
+            return 1;
+        }
         if (esc || back) { pop_page(); return 1; }
         return 0;
 
@@ -4986,7 +4990,8 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
             if (p->sel >= p->top + UI_ROWS) p->top = p->sel - UI_ROWS + 1;
             return 1;
         }
-        if (enter) {
+        if (enter || (right && press == 1)) {
+            if (code == 106 || code == 46) { g_held_key = 0; g_held_count = 0; }
             item_choice_set(it->id, p->sel, now);
             pop_page();
             return 1;
@@ -5793,9 +5798,10 @@ static void render_cats(long long now)
     draw_kv_cy(146.0f, ly + 15.5f, "SoC",               g_dev.soc, UI_FS, UI_FS, 164.0f);
     draw_kv_cy(146.0f, ly + 31.0f, L("内存", "Memory"), mem,   UI_FS, UI_FS, 164.0f);
     draw_kv_cy(146.0f, ly + 46.5f, "IP",                ip,    UI_FS, UI_FS, 164.0f);
-    Hint lh[] = { { IC_ARROW_UP, "", "" }, { IC_ARROW_DOWN, "", L("选择", "Select") } };
+    Hint lh[] = { { IC_ARROW_UP, "", "" }, { IC_ARROW_DOWN, "", L("选择", "Select") },
+                  { IC_ARROW_RIGHT, "", L("进入", "Open") } };
     Hint rh[] = { { 0, "OK", L("进入", "Open") }, { 0, "Esc", L("返回", "Back") } };
-    draw_bottom(lh, 2, rh, 2);
+    draw_bottom(lh, 3, rh, 2);
 }
 
 static void compact_no_spaces(const char *in, char *out, size_t cap)
@@ -6077,9 +6083,10 @@ static void render_choice(long long now)
         gfx_rrect(312.2f, 30.0f, 2.2f, 109.0f, 1.1f, C_FAINT, 255);
         gfx_rrect(312.2f, ty, 2.2f, th, 1.1f, C_DIM, 220);
     }
-    Hint lh[] = { { IC_ARROW_UP, "", "" }, { IC_ARROW_DOWN, "", L("选择", "Select") } };
+    Hint lh[] = { { IC_ARROW_UP, "", "" }, { IC_ARROW_DOWN, "", L("选择", "Select") },
+                  { IC_ARROW_RIGHT, "", L("确定", "OK") } };
     Hint rh[] = { { 0, "OK", L("确定", "OK") }, { 0, "Esc", L("返回", "Back") } };
-    draw_bottom(lh, 2, rh, 2);
+    draw_bottom(lh, 3, rh, 2);
 }
 
 /* ---- text ---- */
