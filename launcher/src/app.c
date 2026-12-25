@@ -3877,7 +3877,8 @@ static void do_item_action(int id, const ItemDef *it, long long now)
 
 static int item_has_right_arrow(const ItemDef *it)
 {
-    return it->type == T_CHOICE || it->type == T_TEXT || it->type == T_ACTION;
+    /* Only page-like entries open on Right; value choices stay Left/Right adjusted. */
+    return it->type == T_TEXT || it->type == T_ACTION;
 }
 
 static void item_enter(Page *p, long long now)
@@ -5144,7 +5145,7 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
             if (p->sel < cnt) {
                 const ItemDef *it = &g_cat_items[p->cat].items[p->sel];
                 if (item_has_right_arrow(it)) {
-                    /* Items showing a > arrow open/enter directly on Right. */
+                    /* Text editors and page/action entries open on Right; choices adjust. */
                     if (press == 1) {
                         g_held_key = 0;
                         g_held_count = 0;
@@ -6007,10 +6008,9 @@ static void render_cats(long long now)
     draw_kv_cy(146.0f, ly + 15.5f, "SoC",               g_dev.soc, UI_FS, UI_FS, 164.0f);
     draw_kv_cy(146.0f, ly + 31.0f, L("内存", "Memory"), mem,   UI_FS, UI_FS, 164.0f);
     draw_kv_cy(146.0f, ly + 46.5f, "IP",                ip,    UI_FS, UI_FS, 164.0f);
-    Hint lh[] = { { IC_ARROW_UP, "", "" }, { IC_ARROW_DOWN, "", L("选择", "Select") },
-                  { IC_ARROW_RIGHT, "", L("进入", "Open") } };
+    Hint lh[] = { { IC_ARROW_UP, "", "" }, { IC_ARROW_DOWN, "", L("选择", "Select") } };
     Hint rh[] = { { 0, "OK", L("进入", "Open") }, { 0, "Esc", L("返回", "Back") } };
-    draw_bottom(lh, 3, rh, 2);
+    draw_bottom(lh, 2, rh, 2);
 }
 
 static void compact_no_spaces(const char *in, char *out, size_t cap)
@@ -6242,12 +6242,9 @@ static void render_items(long long now)
     Hint lh[2];
     int nlh = 0;
     const ItemDef *sel_it = (ci->n > 0 && p->sel < ci->n) ? &ci->items[p->sel] : NULL;
-    if (sel_it && sel_it->type == T_CHOICE)
+    if (sel_it && (sel_it->type == T_SLIDER || sel_it->type == T_TOGGLE ||
+                   sel_it->type == T_CHOICE)) {
         lh[nlh++] = (Hint){ IC_ARROW_LEFT, "", L("调整", "Adjust") };
-    if (sel_it && item_has_right_arrow(sel_it))
-        lh[nlh++] = (Hint){ IC_ARROW_RIGHT, "", L("进入", "Open") };
-    else {
-        lh[nlh++] = (Hint){ IC_ARROW_LEFT, "", "" };
         lh[nlh++] = (Hint){ IC_ARROW_RIGHT, "", L("调整", "Adjust") };
     }
     Hint rh[] = { { 0, "OK", L("确定", "Select") }, { 0, "Esc", L("返回", "Back") } };

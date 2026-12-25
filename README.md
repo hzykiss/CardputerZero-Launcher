@@ -107,10 +107,12 @@ The device build uses `aarch64-linux-gnu-gcc -static` and requires the
   carousel (the full drawer keeps it); icons wiggle; footer shows Move /
   Drop / Del / Cancel.
 - Settings: arrow keys navigate (lists wrap around); Left/Right adjusts
-  sliders/toggles/choices. In settings menus and every nested submenu, Right
-  enters/confirms the highlighted category, page, choice, text or action just
-  like `OK`; Esc/Back returns. UI scale moves 1% per tap (100–300%, any
-  integer) and 5% per held-key repeat, with a percentage OSD.
+  sliders, toggles and concrete value choices (Screen Off, Auto Lock,
+  language, theme menus, etc.). Right only enters page-like entries such as
+  categories, text editors, info/management pages and actions (same as `OK`);
+  footer hints no longer advertise the Right-open shortcut. Esc/Back returns.
+  UI scale moves 1% per tap (100–300%, any integer) and 5% per held-key
+  repeat, with a percentage OSD.
 - Screen Off / Auto Lock: Settings → Screen has separate Screen Off (`dark_time`)
   and Auto Lock (`lock_delay`) choices. Screen Off blanks the backlight; Auto
   Lock locks immediately, 10/30 s, 1/2/3/5 min after screen off, or never.
