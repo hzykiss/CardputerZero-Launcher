@@ -108,11 +108,11 @@ The device build uses `aarch64-linux-gnu-gcc -static` and requires the
   Backspace and Ctrl+letter are forwarded to the PTY; PageUp/PageDown scroll
   back; hold Esc for 3 seconds to close the terminal. After the shell/Python
   exits, press any key to return to the launcher. In the SSH page Up/Down
-  selects Host / Port / User; Host and Port also accept the built-in F/X/Z/C
-  direction aliases (with Left/Right moving the text cursor), while the User
-  field keeps F/X/Z/C as literal letters. Backspace deletes before the cursor
-  and Delete deletes at the cursor; Tab saves, OK connects, Esc goes back, F1
-  toggles help.
+  selects Host / Port / User / Key and Left/Right moves the text cursor;
+  every field keeps F/X/Z/C as literal letters (only real arrow keys
+  navigate). Backspace deletes before the cursor and Delete deletes at the
+  cursor; F2/F3 switch profiles, F4 saves a new profile, Tab saves, OK
+  connects, Esc goes back, F1 toggles help.
 - IP Panel: lists all IPv4 interfaces with address/prefix and UP/DOWN state,
   refreshing once per second; Up/Down selects, F1 toggles help, Esc returns.
 - Snake: OK starts/restarts; arrows (or F/X/Z/C aliases outside text entry)
@@ -125,8 +125,9 @@ The device build uses `aarch64-linux-gnu-gcc -static` and requires the
   saved networks; Space in the scanned list triggers a manual rescan; saved networks accept OK to activate or Space (with
   confirmation) to forget. Bluetooth paired list uses OK to connect/disconnect
   and Space (with confirmation) to unpair/remove; scanning list OK connects.
-- Text fields: cursor editing with Left/Right/Home/End, insert/delete at the
-  cursor; Ctrl+U clears the whole line, Ctrl+W deletes the previous word,
+- Text fields: F/X/Z/C always type literal letters in every text input page,
+  drawer search and terminal find box (only real arrow keys navigate/cursor);
+  cursor editing with Left/Right/Home/End, insert/delete at the cursor; Ctrl+U clears the whole line, Ctrl+W deletes the previous word,
   Ctrl+C/V copies/pastes the whole buffer, Ctrl+R or Tab toggles password
   visibility; holding Backspace repeats deletion. Battery info includes design
   capacity, health % and real-time power. SSH form has a fourth Key field and

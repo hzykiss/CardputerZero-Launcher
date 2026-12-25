@@ -4157,10 +4157,11 @@ static int extra_page_key(int code, int press, int shift, int ctrl, int caps, lo
 {
     Page *p = top();
     int helpkey = (code == 59 || code == 138); /* F1 / KEY_HELP */
-    int up = (code == 103 || code == 33);
-    int down = (code == 108 || code == 45);
-    int left = (code == 105 || code == 44);
-    int right = (code == 106 || code == 46);
+    int rup = (code == 103), rdown = (code == 108), rleft = (code == 105), rright = (code == 106);
+    int up = (rup || code == 33);
+    int down = (rdown || code == 45);
+    int left = (rleft || code == 44);
+    int right = (rright || code == 46);
     int enter = (code == 28 || code == 96);
     int esc = (code == 1);
     int back = (code == 14);
@@ -4168,10 +4169,8 @@ static int extra_page_key(int code, int press, int shift, int ctrl, int caps, lo
     if (press != 1 && press != 2) return 1;
 
     if (p->kind == PAGE_SSH) {
-        /* Real arrow keys work in every field.  On the built-in keypad the
-           Host/Port fields are IP/number fields, so also map the F/X/Z/C
-           navigation aliases there (33/45/44/46); User keeps them literal so
-           names containing f/x/z/c can be typed. */
+        /* Only real arrow keys navigate/move the cursor in every field;
+           F/X/Z/C are ordinary characters (hostnames and paths need them). */
         if (press == 1 && code == 60) { ssh_profile_switch(-1); ssh_set_status(0, "已切换配置", "Profile switched"); audio_play(SND_SWITCH); return 1; }
         if (press == 1 && code == 61) { ssh_profile_switch(1); ssh_set_status(0, "已切换配置", "Profile switched"); audio_play(SND_SWITCH); return 1; }
         if (press == 1 && code == 62) { /* F4: save as new profile slot */
@@ -4183,11 +4182,10 @@ static int extra_page_key(int code, int press, int shift, int ctrl, int caps, lo
             } else audio_play(SND_BLOCKED);
             return 1;
         }
-        int alias_field = (g_ssh_field == 0 || g_ssh_field == 1);
-        int ssh_up = (code == 103 || (alias_field && code == 33));
-        int ssh_down = (code == 108 || (alias_field && code == 45));
-        int ssh_left = (code == 105 || (alias_field && code == 44));
-        int ssh_right = (code == 106 || (alias_field && code == 46));
+        int ssh_up = (code == 103);
+        int ssh_down = (code == 108);
+        int ssh_left = (code == 105);
+        int ssh_right = (code == 106);
         if (helpkey && press == 1) { g_ssh_help = !g_ssh_help; audio_play(SND_SELECT); return 1; }
         if (g_ssh_help) {
             if (press == 1 && (esc || back || enter)) { g_ssh_help = 0; audio_play(SND_BACK); }
@@ -4445,9 +4443,8 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
         return 1;
     }
     if (press == 1) {
-        int repeatable = (code == 1 || code == 103 || code == 33 || code == 108 || code == 45 ||
-                          code == 105 || code == 44 || code == 106 || code == 46 ||
-                          code == 14 || code == 111);
+        int repeatable = (code == 1 || code == 103 || code == 108 ||
+                          code == 105 || code == 106 || code == 14 || code == 111);
         if (repeatable) {
             g_held_key = code; g_held_t0 = now; g_held_next = now + (code == 1 ? 500 : 380); g_held_count = 0;
         }
@@ -4544,8 +4541,7 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
     Page *p = top();
 
     if (p->kind == PAGE_TEXT) {
-        if (press == 1 && (code == 103 || code == 33 || code == 108 || code == 45 ||
-                           code == 105 || code == 44 || code == 106 || code == 46 || code == 15))
+        if (press == 1 && (code == 103 || code == 108 || code == 105 || code == 106 || code == 15))
             audio_play(SND_SWITCH);
         if (code == 1) { if (press == 1) audio_play(SND_BACK); pop_page(); return 1; }
         if (code == 28 || code == 96) { if (press == 1) audio_play(SND_ENTER); text_apply(now); return 1; }
@@ -4587,8 +4583,8 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
         }
         if (press == 1 && code == 15) { g_text_reveal = !g_text_reveal; return 1; }
         if (press == 1 || press == 2) {
-            if (code == 105 || code == 44) { if (g_text_cursor > 0) g_text_cursor--; g_text_blink = 1; g_text_blink_t = now; return 1; }
-            if (code == 106 || code == 46) { if (g_text_cursor < g_text_len) g_text_cursor++; g_text_blink = 1; g_text_blink_t = now; return 1; }
+            if (code == 105) { if (g_text_cursor > 0) g_text_cursor--; g_text_blink = 1; g_text_blink_t = now; return 1; }
+            if (code == 106) { if (g_text_cursor < g_text_len) g_text_cursor++; g_text_blink = 1; g_text_blink_t = now; return 1; }
             if (code == 102) { g_text_cursor = 0; g_text_blink = 1; g_text_blink_t = now; return 1; }
             if (code == 107) { g_text_cursor = g_text_len; g_text_blink = 1; g_text_blink_t = now; return 1; }
         }
@@ -4617,10 +4613,11 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
         return 1;
     }
 
-    int up = (code == 103 || code == 33);
-    int down = (code == 108 || code == 45);
-    int left = (code == 105 || code == 44);
-    int right = (code == 106 || code == 46);
+    int rup = (code == 103), rdown = (code == 108), rleft = (code == 105), rright = (code == 106);
+    int up = (rup || code == 33);
+    int down = (rdown || code == 45);
+    int left = (rleft || code == 44);
+    int right = (rright || code == 46);
     int enter = (code == 28 || code == 96);
     int esc = (code == 1);
     int back = (code == 14);
@@ -4633,7 +4630,9 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
     if (press == 1) {
         if (enter) audio_play(SND_ENTER);
         else if (esc || back) audio_play(SND_BACK);
-        else if (up || down || left || right || tab) audio_play(SND_SWITCH);
+        else if ((up || down || left || right || tab) &&
+                 !(g_drawer_open && (code == 33 || code == 45 || code == 44 || code == 46)))
+            audio_play(SND_SWITCH);
     }
 
     switch (p->kind) {
@@ -4746,14 +4745,14 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
                 return 1;
             }
             if (n > 0) {
-                if (left && g_drawer_sel > 0) { g_drawer_sel--; g_drawer_t0 = now; return 1; }
-                if (right && g_drawer_sel < n - 1) { g_drawer_sel++; g_drawer_t0 = now; return 1; }
-                if (up) {
+                if (rleft && g_drawer_sel > 0) { g_drawer_sel--; g_drawer_t0 = now; return 1; }
+                if (rright && g_drawer_sel < n - 1) { g_drawer_sel++; g_drawer_t0 = now; return 1; }
+                if (rup) {
                     if (g_drawer_sel >= 5) { g_drawer_sel -= 5; g_drawer_t0 = now; }
                     else { g_drawer_open = 0; g_drawer_sel = 0; }
                     return 1;
                 }
-                if (down) {
+                if (rdown) {
                     int target = g_drawer_sel + 5;
                     if (target >= n) target = n - 1;
                     g_drawer_sel = target;
