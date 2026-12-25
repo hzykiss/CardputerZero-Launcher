@@ -20,6 +20,12 @@ typedef struct {
 } BtDev;
 
 typedef struct {
+    char uuid[64];
+    char name[64];
+    int active;
+} WifiSaved;
+
+typedef struct {
     int present;
     int powered;
     int discoverable;
@@ -108,6 +114,8 @@ extern char cfg_brand[24]; /* configurable top-left brand name */
 extern char cfg_ssh_host[128];
 extern char cfg_ssh_port[16];
 extern char cfg_ssh_user[128];
+extern int cfg_snake_hi;
+extern int cfg_tank_hi;
 #define CFG_BAR_MAX 8
 /* Top-bar quick icons (1..8): screen order left->right and visibility. */
 extern int cfg_bar_order[CFG_BAR_MAX];
@@ -136,6 +144,9 @@ int  sys_wifi_connected(char *ssid, size_t n);
 int  sys_wifi_scan(WifiNet *nets, int max);
 void sys_wifi_rescan_async(void);
 int  sys_wifi_connect(const char *ssid, const char *pass);
+int  sys_wifi_saved(WifiSaved *out, int max);
+int  sys_wifi_activate(const char *uuid, const char *name);
+int  sys_wifi_forget(const char *uuid, const char *name);
 
 /* ethernet */
 int  sys_eth_info(char lines[][96], int max);
@@ -148,6 +159,8 @@ int  sys_bt_set_alias(const char *alias);
 int  sys_bt_set_discoverable(int on);
 int  sys_bt_scan(BtDev *devs, int max, int paired_only);
 int  sys_bt_connect(const char *mac);
+int  sys_bt_disconnect(const char *mac);
+int  sys_bt_remove(const char *mac);
 
 /* gpio leds */
 int  sys_led_get(const char *name);

@@ -174,7 +174,7 @@ enum {
 };
 enum { INFO_BATTERY = 1, INFO_ETH, INFO_TIME, INFO_STORAGE, INFO_ABOUT, INFO_DEVICE, INFO_USER, INFO_ADB };
 enum { TXT_BT_ALIAS = 1, TXT_WIFI_PASS, TXT_HIDDEN_SSID, TXT_HIDDEN_PASS, TXT_BRAND };
-enum { CA_REBOOT = 1, CA_SHUTDOWN, CA_TIME };
+enum { CA_REBOOT = 1, CA_SHUTDOWN, CA_TIME, CA_WIFI_FORGET, CA_BT_REMOVE };
 
 typedef struct {
     int kind;
@@ -312,6 +312,11 @@ static int g_wifi_n = 0, g_wifi_sel = 0, g_wifi_top = 0;
 static int g_wifi_pending = 0;
 static long long g_wifi_t = 0;
 static char g_pending_ssid[64];
+static WifiSaved g_wsaved[16];
+static int g_wsaved_n = 0, g_wsaved_sel = 0, g_wsaved_top = 0;
+static int g_wifi_tab = 0; /* 0 = scan, 1 = saved */
+static char g_confirm_id[96];
+static char g_confirm_name[64];
 
 /* bt page */
 static BtDev g_bt[24];
@@ -800,6 +805,8 @@ static const char *app_display_name(const AppEntry *a)
 }
 
 /* ======================== app drawer / carousel management ======================== */
+static void apps_state_save(void);
+static void rebuild_drawer(void);
 static void apps_cfg_path(char *out, size_t n)
 {
     snprintf(out, n, "%s/.config/zero-launcher/apps.conf", sys_home());
@@ -811,13 +818,93 @@ static int car_index_of(int app_idx)
     return -1;
 }
 
-/* The drawer always exposes every installed application in registry order.
- * Only the home carousel is user-curated (add / remove / reorder). */
+/* Recently launched apps are promoted to the front of the drawer, but the
+ * drawer still exposes every installed application. */
+static int g_recent_ids[8];
+static int g_recent_n = 0;
+static char g_draw_search[32];
+static int g_draw_filter[MAX_APPS];
+static int g_draw_filter_n = 0;
+
+static int ascii_ci_contains(const char *hay, const char *needle)
+{
+    if (!needle || !*needle) return 1;
+    if (!hay) return 0;
+    size_t nl = strlen(needle);
+    for (const char *p = hay; *p; p++) {
+        size_t i = 0;
+        while (i < nl && p[i] &&
+               tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i])) i++;
+        if (i == nl) return 1;
+    }
+    return 0;
+}
+
+static void drawer_filter_rebuild(void)
+{
+    g_draw_filter_n = 0;
+    if (!g_draw_search[0]) return;
+    for (int i = 0; i < g_draw_n && g_draw_filter_n < MAX_APPS; i++) {
+        const AppEntry *a = &g_apps[g_draw_ids[i]];
+        if (ascii_ci_contains(app_display_name(a), g_draw_search) ||
+            ascii_ci_contains(a->name, g_draw_search) ||
+            ascii_ci_contains(a->name_zh, g_draw_search) ||
+            ascii_ci_contains(a->file, g_draw_search))
+            g_draw_filter[g_draw_filter_n++] = g_draw_ids[i];
+    }
+}
+
+static int drawer_count(void)
+{
+    return g_draw_search[0] ? g_draw_filter_n : g_draw_n;
+}
+
+static int drawer_app_at(int pos)
+{
+    if (pos < 0) return -1;
+    if (g_draw_search[0]) return pos < g_draw_filter_n ? g_draw_filter[pos] : -1;
+    return pos < g_draw_n ? g_draw_ids[pos] : -1;
+}
+
+static void drawer_search_clear(void)
+{
+    g_draw_search[0] = 0;
+    g_draw_filter_n = 0;
+}
+
+static void recent_record(int app_idx)
+{
+    if (app_idx < 0 || app_idx >= g_app_n) return;
+    int tmp[8], n = 0;
+    tmp[n++] = app_idx;
+    for (int i = 0; i < g_recent_n && n < 8; i++)
+        if (g_recent_ids[i] != app_idx) tmp[n++] = g_recent_ids[i];
+    g_recent_n = n;
+    for (int i = 0; i < n; i++) g_recent_ids[i] = tmp[i];
+    apps_state_save();
+    rebuild_drawer();
+}
+
+/* The drawer always exposes every installed application; recent apps are
+ * listed first.  Only the home carousel is user-curated (add/remove/reorder). */
 static void rebuild_drawer(void)
 {
     g_draw_n = 0;
-    for (int i = 0; i < g_app_n && g_draw_n < MAX_APPS; i++) g_draw_ids[g_draw_n++] = i;
-    if (g_drawer_sel >= g_draw_n) g_drawer_sel = g_draw_n > 0 ? g_draw_n - 1 : 0;
+    for (int i = 0; i < g_recent_n && g_draw_n < MAX_APPS; i++) {
+        int a = g_recent_ids[i];
+        if (a < 0 || a >= g_app_n) continue;
+        int dup = 0;
+        for (int j = 0; j < g_draw_n; j++) if (g_draw_ids[j] == a) { dup = 1; break; }
+        if (!dup) g_draw_ids[g_draw_n++] = a;
+    }
+    for (int i = 0; i < g_app_n && g_draw_n < MAX_APPS; i++) {
+        int dup = 0;
+        for (int j = 0; j < g_draw_n; j++) if (g_draw_ids[j] == i) { dup = 1; break; }
+        if (!dup) g_draw_ids[g_draw_n++] = i;
+    }
+    drawer_filter_rebuild();
+    int n = drawer_count();
+    if (g_drawer_sel >= n) g_drawer_sel = n > 0 ? n - 1 : 0;
     if (g_drawer_sel < 0) g_drawer_sel = 0;
 }
 
@@ -853,6 +940,10 @@ static void apps_state_save(void)
     len += (size_t)snprintf(data + len, sizeof(data) - len, "\nknown_ids=");
     for (int i = 0; i < g_app_n && len < sizeof(data); i++)
         apps_append_key(data, sizeof(data), &len, i == 0, app_storage_key(&g_apps[i]));
+    len += (size_t)snprintf(data + len, sizeof(data) - len, "\nrecent_ids=");
+    for (int i = 0; i < g_recent_n && len < sizeof(data); i++)
+        if (g_recent_ids[i] >= 0 && g_recent_ids[i] < g_app_n)
+            apps_append_key(data, sizeof(data), &len, i == 0, app_storage_key(&g_apps[g_recent_ids[i]]));
     len += (size_t)snprintf(data + len, sizeof(data) - len, "\n");
     sys_write_file(path, data);
 }
@@ -900,6 +991,7 @@ static void parse_idx_list(const char *v, int *out, int max, int *n)
 static void apps_state_load(void)
 {
     /* Default before any config: drawer and carousel both contain all apps. */
+    g_recent_n = 0;
     g_car_n = 0;
     for (int i = 0; i < g_app_n; i++) g_car_ids[g_car_n++] = i;
 
@@ -932,6 +1024,8 @@ static void apps_state_load(void)
             } else if (strcmp(line, "known_ids") == 0) {
                 parse_key_list(v, known, MAX_APPS, &kn);
                 have_known = 1;
+            } else if (strcmp(line, "recent_ids") == 0) {
+                parse_key_list(v, g_recent_ids, 8, &g_recent_n);
             }
             /* Older fav=/hide= keys are intentionally ignored: hidden apps
              * were never supposed to disappear from the drawer. */
@@ -1588,6 +1682,8 @@ static void home_overlay_reset(void)
     g_lp_t0 = 0;
     g_lp_ui_next = 0;
     g_drawer_open = 0;
+    drawer_search_clear();
+    g_drawer_sel = 0;
     g_bar_focus = 0;
     g_quick_kind = 0;
     g_quick_row = 0;
@@ -1958,7 +2054,7 @@ static void draw_drawer_label(float cx, float cy, const char *s, uint16_t col, l
 
 static int drawer_marquee_active(void)
 {
-    int n = g_draw_n;
+    int n = drawer_count();
     if (n <= 0) return 0;
     int sel = clampi(g_drawer_sel, 0, n - 1);
     int page = sel / 10;
@@ -1966,7 +2062,9 @@ static int drawer_marquee_active(void)
     for (int i = 0; i < 10; i++) {
         int idx = start + i;
         if (idx >= n) break;
-        const AppEntry *a = &g_apps[g_draw_ids[idx]];
+        int app = drawer_app_at(idx);
+        if (app < 0) continue;
+        const AppEntry *a = &g_apps[app];
         if ((float)gfx_text_w(app_display_name(a), UI_FS) > DRAWER_LABEL_MAXW + 0.5f) return 1;
     }
     return 0;
@@ -1983,18 +2081,27 @@ static void draw_drawer_overlay(long long now)
     gfx_blend_rect_rgb(0, 26, FB_W, 118, RGB565(3, 6, 12), dim_a);
     gfx_rrect(4, 28 + oy, 312, 114, 9, C_CARD, 255);
     gfx_rrect_stroke(4.5f, 28.5f + oy, 311.0f, 113.0f, 8.5f, 1.2f, C_HL_EDGE, 230);
-    int n = g_draw_n;
-    if (n <= 0) return;
+    int n = drawer_count();
     int per = 10;
-    int pages = (n + per - 1) / per;
-    int sel = clampi(g_drawer_sel, 0, n - 1);
-    int page = sel / per;
-    if (page >= pages) page = pages - 1;
-    draw_text_cy(16, 39.0f + oy, L("全部应用", "All Apps"), UI_FS, C_DIM, 255, 0);
-    char pgbuf[24];
-    snprintf(pgbuf, sizeof(pgbuf), "%d / %d", page + 1, pages);
-    draw_text_cy(304, 39.0f + oy, pgbuf, UI_FS, C_DIMMER, 255, 2);
+    int pages = n > 0 ? (n + per - 1) / per : 0;
+    int sel = n > 0 ? clampi(g_drawer_sel, 0, n - 1) : 0;
+    int page = n > 0 ? sel / per : 0;
+    if (page >= pages && pages > 0) page = pages - 1;
+    char hdr[64];
+    if (g_draw_search[0]) snprintf(hdr, sizeof(hdr), "%s: %s_", L("搜索", "Search"), g_draw_search);
+    else snprintf(hdr, sizeof(hdr), "%s", L("全部应用", "All Apps"));
+    draw_text_fit_cy(16, 39.0f + oy, hdr, UI_FS, 232.0f, g_draw_search[0] ? C_TEXT : C_DIM, 255, 0);
+    if (n > 0) {
+        char pgbuf[24];
+        snprintf(pgbuf, sizeof(pgbuf), "%d / %d", page + 1, pages);
+        draw_text_cy(304, 39.0f + oy, pgbuf, UI_FS, C_DIMMER, 255, 2);
+    }
     gfx_line(14, 46.0f + oy, 306, 46.0f + oy, 1.0f, C_CARD_EDGE, 170);
+    if (n <= 0) {
+        draw_text_fit_cy(160, 85.0f + oy, L("没有匹配的应用", "No matching apps"),
+                         UI_FS, 260.0f, C_DIM, 255, 1);
+        return;
+    }
     int start = page * per;
     for (int i = 0; i < per; i++) {
         int idx = start + i;
@@ -2008,7 +2115,9 @@ static void draw_drawer_overlay(long long now)
             gfx_rrect(cx - s * 0.5f, ry, s, 43.0f, 7.0f, C_HL, 255);
             gfx_rrect_stroke(cx - s * 0.5f, ry, s, 43.0f, 7.0f, 1.2f, C_ACCENT, 220);
         }
-        const AppEntry *a = &g_apps[g_draw_ids[idx]];
+        int app = drawer_app_at(idx);
+        if (app < 0) continue;
+        const AppEntry *a = &g_apps[app];
         const GfxImage *im = a->small ? a->small : a->big;
         float isz = 27.0f;
         if (im) draw_app_icon(im, cx - isz * 0.5f, ry + 3.0f, isz, isz, 255);
@@ -2050,7 +2159,7 @@ static void render_home(long long now)
     const char *bar_title = NULL;
     char qbuf[128];
     if (g_move_mode) bar_title = L("移动位置", "Move");
-    else if (g_drawer_open) bar_title = L("应用", "Apps");
+    else if (g_drawer_open) bar_title = g_draw_search[0] ? L("搜索", "Search") : L("应用", "Apps");
     else if (g_bar_focus) {
         qs_value_label(g_bar_focus, qbuf, sizeof(qbuf));
         bar_title = qbuf;
@@ -2877,6 +2986,11 @@ static void open_snake(long long now)
     push_page(&p);
 }
 
+static void snake_record_score(void)
+{
+    if (g_snake.score > cfg_snake_hi) { cfg_snake_hi = g_snake.score; cfg_save(); }
+}
+
 static void snake_tick(long long now)
 {
     g_snake.next = now + 200;
@@ -2888,10 +3002,10 @@ static void snake_tick(long long now)
     static const int dy[4] = { -1, 0, 1, 0 };
     int nx = g_snake.sx[0] + dx[dir];
     int ny = g_snake.sy[0] + dy[dir];
-    if (nx < 0 || nx >= 40 || ny < 0 || ny >= 18) { g_snake.state = SNAKE_OVER; return; }
+    if (nx < 0 || nx >= 40 || ny < 0 || ny >= 18) { g_snake.state = SNAKE_OVER; snake_record_score(); return; }
     int grow = (nx == g_snake.foodx && ny == g_snake.foody);
     int check = grow ? g_snake.len : g_snake.len - 1;
-    for (int i = 0; i < check; i++) if (g_snake.sx[i] == nx && g_snake.sy[i] == ny) { g_snake.state = SNAKE_OVER; return; }
+    for (int i = 0; i < check; i++) if (g_snake.sx[i] == nx && g_snake.sy[i] == ny) { g_snake.state = SNAKE_OVER; snake_record_score(); return; }
     if (grow && g_snake.len < 40 * 18) {
         for (int i = g_snake.len; i > 0; i--) {
             g_snake.sx[i] = g_snake.sx[i - 1];
@@ -2908,7 +3022,7 @@ static void snake_tick(long long now)
     g_snake.sx[0] = nx; g_snake.sy[0] = ny;
     if (grow) {
         snake_place_food();
-        if (g_snake.len >= 40 * 18) g_snake.state = SNAKE_OVER;
+        if (g_snake.len >= 40 * 18) { g_snake.state = SNAKE_OVER; snake_record_score(); }
     }
 }
 
@@ -2991,6 +3105,11 @@ static int tank_enemies_left(void)
     return n;
 }
 
+static void tank_record_score(void)
+{
+    if (g_tank.score > cfg_tank_hi) { cfg_tank_hi = g_tank.score; cfg_save(); }
+}
+
 static void tank_tick(long long now)
 {
     g_tank.next = now + 80;
@@ -3036,11 +3155,11 @@ static void tank_tick(long long now)
         } else if (g_tank.palive && g_tank.px == b->x && g_tank.py == b->y) {
             g_tank.palive = 0;
             b->alive = 0;
-            g_tank.over = 1; g_tank.won = 0;
+            g_tank.over = 1; g_tank.won = 0; tank_record_score();
         }
     }
     if (!g_tank.over && g_tank.palive && tank_enemies_left() == 0) {
-        g_tank.over = 1; g_tank.won = 1;
+        g_tank.over = 1; g_tank.won = 1; tank_record_score();
     }
 }
 
@@ -3054,12 +3173,25 @@ static void wifi_reload(void)
     if (g_wifi_top < 0) g_wifi_top = 0;
 }
 
+static void wifi_saved_reload(void)
+{
+    g_wsaved_n = sys_wifi_saved(g_wsaved, 16);
+    if (g_wsaved_sel >= g_wsaved_n) g_wsaved_sel = g_wsaved_n > 0 ? g_wsaved_n - 1 : 0;
+    if (g_wsaved_sel < 0) g_wsaved_sel = 0;
+    if (g_wsaved_sel < g_wsaved_top) g_wsaved_top = g_wsaved_sel;
+    if (g_wsaved_sel >= g_wsaved_top + UI_ROWS) g_wsaved_top = g_wsaved_sel - UI_ROWS + 1;
+    if (g_wsaved_top > g_wsaved_n - UI_ROWS) g_wsaved_top = g_wsaved_n - UI_ROWS;
+    if (g_wsaved_top < 0) g_wsaved_top = 0;
+}
+
 static void open_wifi(long long now)
 {
     home_overlay_reset();
     status_refresh_light();
     g_wifi_sel = 0; g_wifi_top = 0;
+    g_wsaved_sel = 0; g_wsaved_top = 0; g_wifi_tab = 0;
     wifi_reload();
+    wifi_saved_reload();
     if (g_s.wifi_en) {
         sys_wifi_rescan_async();
         g_wifi_pending = 1;
@@ -3093,7 +3225,7 @@ static int bt_hide_named_only(const BtDev *d)
     if (!d->name[0]) return 1;
     char nm[96], mac[40];
     bt_normalize_mac(d->name, nm, sizeof(nm));
-    if (!nm[0]) return 1;
+    if (!nm[0]) return 0; /* ordinary non-hex name: keep it */
     bt_normalize_mac(d->mac, mac, sizeof(mac));
     if (mac[0] && strcmp(nm, mac) == 0) return 1;
     if (strlen(nm) == 12) return 1;
@@ -3190,6 +3322,49 @@ static int confirm_execute(int action, long long now)
         }
         return 1;
     }
+    if (action == CA_WIFI_FORGET) {
+        g_busy = L("正在忘记网络…", "Forgetting network…");
+        if (sys_present_cb) sys_present_cb();
+        int rc = sys_wifi_forget(g_confirm_id, g_confirm_name);
+        g_busy = NULL;
+        wifi_saved_reload();
+        wifi_reload();
+        status_refresh_heavy(now, 1);
+        if (rc == 0) toast_set(now, L("已忘记 %s", "Forgot %s"), g_confirm_name);
+        else toast_set(now, L("忘记失败", "Failed to forget"));
+        return 1;
+    }
+    if (action == CA_BT_REMOVE) {
+        g_busy = L("正在移除设备…", "Removing device…");
+        if (sys_present_cb) sys_present_cb();
+        int rc = sys_bt_remove(g_confirm_id);
+        g_busy = NULL;
+        if (rc == 0) {
+            char prev_conn[20] = "";
+            if (g_bt_connected_idx >= 0 && g_bt_connected_idx < g_bt_n &&
+                strcmp(g_bt[g_bt_connected_idx].mac, g_confirm_id) != 0)
+                snprintf(prev_conn, sizeof(prev_conn), "%s", g_bt[g_bt_connected_idx].mac);
+            g_bt_n = sys_bt_scan(g_bt, 24, g_bt_mode ? 0 : 1);
+            bt_filter_named_only();
+            if (g_bt_sel >= g_bt_n) g_bt_sel = g_bt_n > 0 ? g_bt_n - 1 : 0;
+            if (g_bt_sel < 0) g_bt_sel = 0;
+            if (g_bt_sel < g_bt_top) g_bt_top = g_bt_sel;
+            if (g_bt_sel >= g_bt_top + UI_ROWS) g_bt_top = g_bt_sel - UI_ROWS + 1;
+            if (g_bt_top > g_bt_n - UI_ROWS) g_bt_top = g_bt_n - UI_ROWS;
+            if (g_bt_top < 0) g_bt_top = 0;
+            g_bt_connected_idx = -1;
+            if (prev_conn[0]) {
+                for (int i = 0; i < g_bt_n; i++)
+                    if (strcmp(g_bt[i].mac, prev_conn) == 0) { g_bt_connected_idx = i; break; }
+            }
+            toast_set(now, L("已移除 %s", "Removed %s"), g_confirm_name);
+        } else {
+            toast_set(now, L("移除失败", "Failed to remove"));
+        }
+        BtInfo bi;
+        if (sys_bt_info(&bi) == 0) g_s.bt = bi;
+        return 1;
+    }
     if (action == CA_REBOOT) {
         g_busy = L("正在重启…", "Rebooting…");
         if (sys_present_cb) sys_present_cb();
@@ -3240,6 +3415,35 @@ static void do_bt_connect(int idx, long long now)
     }
     BtInfo bi;
     if (sys_bt_info(&bi) == 0) g_s.bt = bi;
+}
+
+static void do_bt_disconnect(int idx, long long now)
+{
+    if (idx < 0 || idx >= g_bt_n) return;
+    g_busy = L("正在断开…", "Disconnecting…");
+    if (sys_present_cb) sys_present_cb();
+    int rc = sys_bt_disconnect(g_bt[idx].mac);
+    g_busy = NULL;
+    if (rc == 0) {
+        if (g_bt_connected_idx == idx) g_bt_connected_idx = -1;
+        toast_set(now, L("已断开 %s", "Disconnected %s"), g_bt[idx].name);
+    } else {
+        toast_set(now, L("断开失败", "Failed to disconnect"));
+    }
+}
+
+static void do_wifi_activate(const WifiSaved *ws, long long now)
+{
+    if (!ws) return;
+    g_busy = L("正在连接…", "Connecting…");
+    if (sys_present_cb) sys_present_cb();
+    int rc = sys_wifi_activate(ws->uuid, ws->name);
+    g_busy = NULL;
+    status_refresh_heavy(now, 1);
+    wifi_saved_reload();
+    wifi_reload();
+    if (rc == 0) toast_set(now, L("已连接到 %s", "Connected to %s"), ws->name);
+    else toast_set(now, L("连接失败", "Connection failed"));
 }
 
 /* ======================== actions ======================== */
@@ -3503,6 +3707,7 @@ static void quick_open_panel(int kind, long long now)
 static void home_activate(int idx, long long now)
 {
     if (idx < 0 || idx >= g_app_n) return;
+    recent_record(idx);
     home_overlay_reset();
     int at = car_index_of(idx);
     if (at < 0) at = 0;
@@ -3665,6 +3870,19 @@ static int extra_page_key(int code, int press, int shift, int ctrl, int caps, lo
             g_ssh_status[0] = 0; g_ssh_status_err = 0;
             audio_play(SND_ENTER);
             open_ssh_terminal(now);
+            return 1;
+        }
+        if (press == 1 && ctrl && (code == 22 || code == 17)) { /* Ctrl+U / Ctrl+W */
+            char *buf = g_ssh_edit[g_ssh_field];
+            size_t l = strlen(buf);
+            if (code == 22) l = 0;
+            else {
+                while (l > 0 && buf[l - 1] == ' ') l--;
+                while (l > 0 && buf[l - 1] != ' ') l--;
+            }
+            buf[l] = 0;
+            g_ssh_status[0] = 0; g_ssh_status_err = 0;
+            audio_play(SND_KEY_ENTER);
             return 1;
         }
         if ((press == 1 || press == 2) && (code == 14 || code == 111)) {
@@ -3906,6 +4124,17 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
             audio_play(SND_SWITCH);
         if (code == 1) { if (press == 1) audio_play(SND_BACK); pop_page(); return 1; }
         if (code == 28 || code == 96) { if (press == 1) audio_play(SND_ENTER); text_apply(now); return 1; }
+        if (press == 1 && ctrl && (code == 22 || code == 17)) { /* Ctrl+U / Ctrl+W */
+            if (code == 22) g_text_len = 0;
+            else {
+                while (g_text_len > 0 && g_text_buf[g_text_len - 1] == ' ') g_text_len--;
+                while (g_text_len > 0 && g_text_buf[g_text_len - 1] != ' ') g_text_len--;
+            }
+            g_text_buf[g_text_len] = 0;
+            g_text_blink = 1; g_text_blink_t = now;
+            audio_play(SND_KEY_ENTER);
+            return 1;
+        }
         if (code == 14 || code == 111) {
             if (press == 1 && g_text_len > 0) audio_play(SND_KEY_ENTER);
             if (g_text_len > 0) g_text_buf[--g_text_len] = 0;
@@ -4005,30 +4234,56 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
             return 1;
         }
         if (g_drawer_open) {
-            int n = g_draw_n;
+            int n = drawer_count();
+            if (n > 0) g_drawer_sel = clampi(g_drawer_sel, 0, n - 1);
+            int is_back = (code == 14 || code == 111);
+            if (press == 1 && esc) {
+                if (g_draw_search[0]) {
+                    drawer_search_clear();
+                    rebuild_drawer();
+                    g_drawer_sel = 0;
+                    g_drawer_t0 = now;
+                    audio_play(SND_BACK);
+                    return 1;
+                }
+                g_drawer_open = 0;
+                g_drawer_sel = 0;
+                return 1;
+            }
+            if (press == 1 && is_back) {
+                if (g_draw_search[0]) {
+                    size_t l = strlen(g_draw_search);
+                    if (l > 0) g_draw_search[l - 1] = 0;
+                    drawer_filter_rebuild();
+                    g_drawer_sel = 0;
+                    g_drawer_t0 = now;
+                    audio_play(SND_KEY_ENTER);
+                    return 1;
+                }
+                g_drawer_open = 0;
+                g_drawer_sel = 0;
+                return 1;
+            }
             if (n > 0) {
-                g_drawer_sel = clampi(g_drawer_sel, 0, n - 1);
                 if (left && g_drawer_sel > 0) { g_drawer_sel--; g_drawer_t0 = now; return 1; }
                 if (right && g_drawer_sel < n - 1) { g_drawer_sel++; g_drawer_t0 = now; return 1; }
                 if (up) {
                     if (g_drawer_sel >= 5) { g_drawer_sel -= 5; g_drawer_t0 = now; }
-                    else g_drawer_open = 0;
+                    else { g_drawer_open = 0; g_drawer_sel = 0; }
                     return 1;
                 }
                 if (down) {
-                    /* Same-column vertical paging across 5x2 pages; a short
-                     * target page clamps to its last app instead of stalling. */
                     int target = g_drawer_sel + 5;
                     if (target >= n) target = n - 1;
                     g_drawer_sel = target;
                     g_drawer_t0 = now;
                     return 1;
                 }
-                if (space && press == 1) {
+                if (space && press == 1 && !g_draw_search[0]) {
                     if (!g_lp_state) {
                         g_lp_state = 1;
                         g_lp_code = 57;
-                        g_lp_app = g_draw_ids[g_drawer_sel];
+                        g_lp_app = drawer_app_at(g_drawer_sel);
                         g_lp_surface = 2;
                         g_lp_t0 = now;
                         g_lp_ui_next = now + 100;
@@ -4036,14 +4291,29 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
                     return 1;
                 }
                 if (enter && press == 1) {
-                    int app = g_draw_ids[g_drawer_sel];
+                    int app = drawer_app_at(g_drawer_sel);
                     g_drawer_open = 0;
+                    g_drawer_sel = 0;
                     home_activate(app, now);
                     return 1;
                 }
             }
-            if (esc || back) { g_drawer_open = 0; return 1; }
-            if (tab) { g_drawer_open = 0; if (cfg_tab_bar) g_bar_focus = QS_SETTINGS; return 1; }
+            if (press == 1 && !ctrl && !alt) {
+                char c = (space && g_draw_search[0]) ? ' ' : char_for_key(code, shift, caps);
+                if (c && (g_draw_search[0] || code != 57)) {
+                    size_t l = strlen(g_draw_search);
+                    if (l + 1 < sizeof(g_draw_search)) {
+                        g_draw_search[l] = c;
+                        g_draw_search[l + 1] = 0;
+                        drawer_filter_rebuild();
+                        g_drawer_sel = 0;
+                        g_drawer_t0 = now;
+                        audio_play(SND_KEY_ENTER);
+                    }
+                    return 1;
+                }
+            }
+            if (tab) { g_drawer_open = 0; g_drawer_sel = 0; if (cfg_tab_bar) g_bar_focus = QS_SETTINGS; return 1; }
             return 1;
         }
 
@@ -4172,6 +4442,7 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
         if (up && !cfg_tab_bar) { g_bar_focus = QS_SETTINGS; return 1; }
         if (down && g_app_n > 0 && g_draw_n > 0) {
             /* Entering the drawer always starts at the first app of page 1. */
+            drawer_search_clear();
             g_drawer_open = 1;
             g_drawer_anim = 0.0f;
             g_drawer_sel = 0;
@@ -4276,8 +4547,45 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
         return 0;
 
     case PAGE_WIFI:
+        if (left || right) {
+            int nt = right ? 1 : 0;
+            if (g_wifi_tab != nt) {
+                g_wifi_tab = nt;
+                if (nt) wifi_saved_reload(); else wifi_reload();
+            }
+            return 1;
+        }
         if (!g_s.wifi_en) {
             if (esc || back) { pop_page(); return 1; }
+            return 0;
+        }
+        if (g_wifi_tab == 1) {
+            if (g_wsaved_n > 0) {
+                if (g_wsaved_sel < 0) g_wsaved_sel = 0;
+                if (up) {
+                    if (g_wsaved_sel > 0) g_wsaved_sel--;
+                    else { g_wsaved_sel = g_wsaved_n - 1; g_wsaved_top = g_wsaved_n > UI_ROWS ? g_wsaved_n - UI_ROWS : 0; }
+                    if (g_wsaved_sel < g_wsaved_top) g_wsaved_top = g_wsaved_sel;
+                    return 1;
+                }
+                if (down) {
+                    if (g_wsaved_sel < g_wsaved_n - 1) g_wsaved_sel++;
+                    else { g_wsaved_sel = 0; g_wsaved_top = 0; }
+                    if (g_wsaved_sel >= g_wsaved_top + UI_ROWS) g_wsaved_top = g_wsaved_sel - UI_ROWS + 1;
+                    return 1;
+                }
+                if (enter && g_wsaved_sel >= 0 && g_wsaved_sel < g_wsaved_n) {
+                    do_wifi_activate(&g_wsaved[g_wsaved_sel], now);
+                    return 1;
+                }
+                if (space && g_wsaved_sel >= 0 && g_wsaved_sel < g_wsaved_n) {
+                    snprintf(g_confirm_id, sizeof(g_confirm_id), "%s", g_wsaved[g_wsaved_sel].uuid);
+                    snprintf(g_confirm_name, sizeof(g_confirm_name), "%s", g_wsaved[g_wsaved_sel].name);
+                    open_confirm(CA_WIFI_FORGET);
+                    return 1;
+                }
+            }
+            if (esc || back) { g_wifi_pending = 0; pop_page(); return 1; }
             return 0;
         }
         if (g_wifi_n > 0) {
@@ -4327,8 +4635,18 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
                 if (g_bt_sel >= g_bt_top + UI_ROWS) g_bt_top = g_bt_sel - UI_ROWS + 1;
                 return 1;
             }
+            if (space && g_bt_sel >= 0 && g_bt_sel < g_bt_n && !g_bt_mode) {
+                snprintf(g_confirm_id, sizeof(g_confirm_id), "%s", g_bt[g_bt_sel].mac);
+                snprintf(g_confirm_name, sizeof(g_confirm_name), "%s", g_bt[g_bt_sel].name);
+                open_confirm(CA_BT_REMOVE);
+                return 1;
+            }
         }
-        if (enter) { do_bt_connect(g_bt_sel, now); return 1; }
+        if (enter && g_bt_sel >= 0 && g_bt_sel < g_bt_n) {
+            if (g_bt_sel == g_bt_connected_idx) do_bt_disconnect(g_bt_sel, now);
+            else do_bt_connect(g_bt_sel, now);
+            return 1;
+        }
         if (esc || back) { pop_page(); return 1; }
         return 0;
 
@@ -5354,7 +5672,7 @@ static void draw_signal_bars(float right_x, float cy, int signal)
 static void render_wifi(long long now)
 {
     draw_bg();
-    draw_topbar(L("Wi-Fi 网络", "Wi-Fi"), now);
+    draw_topbar(g_wifi_tab ? L("已保存网络", "Saved Networks") : L("Wi-Fi 网络", "Wi-Fi"), now);
     gfx_rrect(UI_CARD_X, UI_CARD_Y, UI_CARD_W, UI_CARD_H, 9, C_CARD, 255);
     gfx_rrect_stroke(UI_CARD_X + 0.5f, UI_CARD_Y + 0.5f, UI_CARD_W - 1, UI_CARD_H - 1, 8.5f, 1.0f, C_CARD_EDGE, 255);
     if (!g_s.wifi_en) {
@@ -5367,6 +5685,43 @@ static void render_wifi(long long now)
         return;
     }
     const int rows = UI_ROWS;
+    if (g_wifi_tab) {
+        if (g_wsaved_sel < g_wsaved_top) g_wsaved_top = g_wsaved_sel;
+        if (g_wsaved_sel >= g_wsaved_top + rows) g_wsaved_top = g_wsaved_sel - rows + 1;
+        if (g_wsaved_top > g_wsaved_n - rows) g_wsaved_top = g_wsaved_n - rows;
+        if (g_wsaved_top < 0) g_wsaved_top = 0;
+        if (g_wsaved_n == 0) {
+            gfx_icon(IC_WIFI, 160.0f, 68.0f, 13.0f, C_DIMMER, 255);
+            draw_text_cy(160, 96.0f, L("没有已保存的网络", "No saved networks"), UI_FS, C_DIM, 255, 1);
+        }
+        for (int r = 0; r < rows; r++) {
+            int idx = g_wsaved_top + r;
+            if (idx >= g_wsaved_n) break;
+            WifiSaved *ws = &g_wsaved[idx];
+            float ry = UI_LIST_Y + r * UI_ROW_H;
+            float cy = ry + 10.2f;
+            int sel = (idx == g_wsaved_sel);
+            if (sel) {
+                gfx_rrect(7.0f, ry, 306.0f, UI_SEL_H, 6.8f, C_HL, 255);
+                gfx_rrect_stroke(7.5f, ry + 0.5f, 305.0f, UI_SEL_H - 1, 6.3f, 1.0f, C_HL_EDGE, 190);
+                gfx_rrect(10.5f, cy - 6.2f, 2.8f, 12.4f, 1.4f, C_ACCENT, 255);
+            }
+            gfx_icon(IC_WIFI, 23.0f, cy, 5.2f, ws->active ? C_ACCENT : (sel ? C_DIM : C_DIMMER), 255);
+            draw_text_fit_cy(36, cy, ws->name, UI_FS, 252.0f, sel ? C_TEXT : C_DIM, 255, 0);
+            if (ws->active) gfx_icon(IC_CHECK, 303.0f, cy, 5.4f, C_ACCENT, 255);
+        }
+        if (g_wsaved_n > rows) {
+            float th = 109.0f * rows / g_wsaved_n;
+            float ty = 30.0f + (109.0f - th) * g_wsaved_top / (g_wsaved_n - rows);
+            gfx_rrect(312.2f, 30.0f, 2.2f, 109.0f, 1.1f, C_FAINT, 255);
+            gfx_rrect(312.2f, ty, 2.2f, th, 1.1f, C_DIM, 220);
+        }
+        Hint lh[] = { { IC_ARROW_UP, "", "" }, { IC_ARROW_DOWN, "", L("选择", "Select") },
+                      { IC_ARROW_LEFT, "", "" }, { IC_ARROW_RIGHT, "", L("扫描", "Scan") } };
+        Hint rh[] = { { 0, "OK", L("连接", "Connect") }, { 0, L("空格", "Space"), L("忘记", "Forget") } };
+        draw_bottom(lh, 4, rh, 2);
+        return;
+    }
     if (g_wifi_sel < g_wifi_top) g_wifi_top = g_wifi_sel;
     if (g_wifi_sel >= g_wifi_top + rows) g_wifi_top = g_wifi_sel - rows + 1;
     if (g_wifi_top > g_wifi_n - rows) g_wifi_top = g_wifi_n - rows;
@@ -5399,9 +5754,10 @@ static void render_wifi(long long now)
         gfx_rrect(312.2f, 30.0f, 2.2f, 109.0f, 1.1f, C_FAINT, 255);
         gfx_rrect(312.2f, ty, 2.2f, th, 1.1f, C_DIM, 220);
     }
-    Hint lh[] = { { IC_ARROW_UP, "", "" }, { IC_ARROW_DOWN, "", L("选择", "Select") } };
+    Hint lh[] = { { IC_ARROW_UP, "", "" }, { IC_ARROW_DOWN, "", L("选择", "Select") },
+                  { IC_ARROW_LEFT, "", "" }, { IC_ARROW_RIGHT, "", L("已保存", "Saved") } };
     Hint rh[] = { { 0, "OK", L("连接", "Connect") }, { 0, "Esc", L("返回", "Back") } };
-    draw_bottom(lh, 2, rh, 2);
+    draw_bottom(lh, 4, rh, 2);
 }
 
 /* ---- bt list ---- */
@@ -5445,8 +5801,16 @@ static void render_bt(long long now)
         gfx_rrect(312.2f, ty, 2.2f, th, 1.1f, C_DIM, 220);
     }
     Hint lh[] = { { IC_ARROW_UP, "", "" }, { IC_ARROW_DOWN, "", L("选择", "Select") } };
-    Hint rh[] = { { 0, "OK", L("连接", "Connect") }, { 0, "Esc", L("返回", "Back") } };
-    draw_bottom(lh, 2, rh, 2);
+    if (!g_bt_mode && g_bt_n > 0) {
+        int connected = (g_bt_sel == g_bt_connected_idx);
+        Hint rh3[] = { { 0, "OK", connected ? L("断开", "Disconnect") : L("连接", "Connect") },
+                       { 0, L("空格", "Space"), L("移除", "Remove") },
+                       { 0, "Esc", L("返回", "Back") } };
+        draw_bottom(lh, 2, rh3, 3);
+    } else {
+        Hint rh2[] = { { 0, "OK", L("连接", "Connect") }, { 0, "Esc", L("返回", "Back") } };
+        draw_bottom(lh, 2, rh2, 2);
+    }
 }
 
 /* ---- time set ---- */
@@ -5507,19 +5871,29 @@ static void render_confirm(long long now)
     gfx_rrect_stroke(30.5f, 29.5f, 259.0f, 111.0f, 11.5f, 1.4f, C_CARD_EDGE, 255);
     int is_reboot = (p->confirm_action == CA_REBOOT);
     int is_time = (p->confirm_action == CA_TIME);
-    gfx_icon(is_time ? IC_CLOCK : (is_reboot ? IC_REBOOT : IC_POWER), 160.0f, 47.0f, 10.5f,
+    int is_wifi = (p->confirm_action == CA_WIFI_FORGET);
+    int is_bt = (p->confirm_action == CA_BT_REMOVE);
+    int is_danger = !is_time && !is_wifi && !is_bt;
+    gfx_icon(is_time ? IC_CLOCK : (is_wifi ? IC_WIFI : (is_bt ? IC_BLUETOOTH : (is_reboot ? IC_REBOOT : IC_POWER))), 160.0f, 47.0f, 10.5f,
              is_time ? C_ACCENT : (is_reboot ? C_ACCENT : C_ORANGE), 255);
-    const char *title = is_time ? L("写入硬件时钟？", "Write to RTC?")
-                       : (is_reboot ? L("重启设备？", "Reboot device?") : L("关闭设备？", "Power off device?"));
+    char titlebuf[96];
+    if (is_wifi) snprintf(titlebuf, sizeof(titlebuf), L("忘记 %s？", "Forget %s?"), g_confirm_name);
+    else if (is_bt) snprintf(titlebuf, sizeof(titlebuf), L("移除 %s？", "Remove %s?"), g_confirm_name);
+    const char *title = is_wifi ? titlebuf
+                       : (is_bt ? titlebuf
+                       : (is_time ? L("写入硬件时钟？", "Write to RTC?")
+                       : (is_reboot ? L("重启设备？", "Reboot device?") : L("关闭设备？", "Power off device?"))));
     char tmsg[64];
     if (is_time) snprintf(tmsg, sizeof(tmsg), "%04d-%02d-%02d %02d:%02d", g_ts_vals[0], g_ts_vals[1], g_ts_vals[2], g_ts_vals[3], g_ts_vals[4]);
     const char *msg = is_time ? tmsg
+                      : (is_wifi ? L("将删除已保存的 Wi-Fi 配置。", "The saved Wi-Fi profile will be deleted.")
+                      : (is_bt ? L("将取消配对并忘记此设备。", "The device will be unpaired and forgotten.")
                       : (is_reboot ? L("设备将立即重启。", "The device will restart now.")
-                                   : L("设备将立即关机，需重新开机。", "The device will power off now."));
+                                   : L("设备将立即关机，需重新开机。", "The device will power off now."))));
     draw_text_fit_cy(160, 68.0f, title, UI_FS, 236.0f, C_TEXT, 255, 1);
     draw_text_fit_cy(160, 84.0f, msg, UI_FS, 236.0f, C_DIM, 255, 1);
     const char *bl = is_time ? L("否", "No") : L("取消", "Cancel");
-    const char *br = is_time ? L("是", "Yes") : (is_reboot ? L("重启", "Reboot") : L("关机", "Power Off"));
+    const char *br = is_time ? L("是", "Yes") : (is_wifi ? L("忘记", "Forget") : (is_bt ? L("移除", "Remove") : (is_reboot ? L("重启", "Reboot") : L("关机", "Power Off"))));
     float bw = 104.0f, bh = 28.0f;
     float bx0 = 51.0f, bx1 = 165.0f;
     float by = 99.0f;
@@ -5528,7 +5902,7 @@ static void render_confirm(long long now)
     gfx_rrect_stroke(bx0 + 0.5f, by + 0.5f, bw - 1, bh - 1, 7.5f, 1.2f, p->sel == 0 ? C_HL_EDGE : C_CARD_EDGE, 255);
     draw_text_cy((int)(bx0 + bw * 0.5f), by + bh * 0.5f, bl, UI_FS, C_TEXT, 255, 1);
     /* confirm */
-    uint16_t cfill = (is_time || is_reboot) ? C_ACCENT : RGB565(186, 63, 73);
+    uint16_t cfill = (is_time || is_reboot || is_wifi || is_bt) ? C_ACCENT : RGB565(186, 63, 73);
     gfx_rrect(bx1, by, bw, bh, 8, p->sel == 1 ? cfill : RGB565(16, 27, 45), 255);
     gfx_rrect_stroke(bx1 + 0.5f, by + 0.5f, bw - 1, bh - 1, 7.5f, 1.2f, p->sel == 1 ? cfill : C_CARD_EDGE, 255);
     draw_text_cy((int)(bx1 + bw * 0.5f), by + bh * 0.5f, br, UI_FS, C_TEXT, 255, 1);
@@ -5848,16 +6222,22 @@ static void render_snake(long long now)
         draw_text_fit_cy(160, 67, L("经典贪吃蛇", "Classic Snake"), UI_FS, 200, txt, 255, 1);
         draw_text_fit_cy(160, 86, L("方向键 / F X Z C 移动", "Arrows / F X Z C: move"),
                          UI_FS, 250, dim, 255, 1);
-        draw_text_fit_cy(160, 104, L("OK 开始 · Esc 退出", "OK: start · Esc: exit"),
+        draw_text_fit_cy(160, 102, L("OK 开始 · Esc 退出", "OK: start · Esc: exit"),
                          UI_FS, 250, dim, 255, 1);
+        char hb[48];
+        snprintf(hb, sizeof(hb), L("最高 %d", "Best %d"), cfg_snake_hi);
+        draw_text_fit_cy(160, 118, hb, UI_FS, 220, dim, 255, 1);
     } else if (g_snake.state == SNAKE_OVER) {
         gfx_blend_rect_rgb(gx, gy, gw, gh, RGB565(3, 6, 12), 175);
         draw_text_fit_cy(160, 63, L("游戏结束！", "Game Over!"), UI_FS, 230, txt, 255, 1);
         char msg[64];
         snprintf(msg, sizeof(msg), L("得分 %d", "Score %d"), g_snake.score);
         draw_text_fit_cy(160, 82, msg, UI_FS, 230, dim, 255, 1);
-        draw_text_fit_cy(160, 101, L("OK 重新开始 · Esc 退出", "OK: restart · Esc: quit"),
+        draw_text_fit_cy(160, 99, L("OK 重新开始 · Esc 退出", "OK: restart · Esc: quit"),
                          UI_FS, 260, dim, 255, 1);
+        char hb[48];
+        snprintf(hb, sizeof(hb), L("最高 %d", "Best %d"), cfg_snake_hi);
+        draw_text_fit_cy(160, 116, hb, UI_FS, 220, dim, 255, 1);
     }
     Hint lh[] = { { 0, "OK", L("开始", "Start") } };
     Hint rh[] = { { 0, "Esc", L("返回", "Back") } };
@@ -5915,11 +6295,14 @@ static void render_tank(long long now)
                    gy + g_tank.bl[i].y * cell + cell * 0.5f, 2.1f,
                    g_tank.bl[i].player ? pb : eb, 255);
     if (g_tank.over) {
-        gfx_rrect(50, 62, 220, 52, 9, RGB565(17, 24, 39), 246);
-        gfx_rrect_stroke(50.5f, 62.5f, 219, 51, 8.5f, 2.0f, g_tank.won ? C_GREEN : C_RED, 255);
-        draw_text_fit_cy(160, 80, g_tank.won ? L("胜利！", "YOU WIN") : L("游戏结束", "GAME OVER"),
+        gfx_rrect(50, 56, 220, 63, 9, RGB565(17, 24, 39), 246);
+        gfx_rrect_stroke(50.5f, 56.5f, 219, 62, 8.5f, 2.0f, g_tank.won ? C_GREEN : C_RED, 255);
+        draw_text_fit_cy(160, 71, g_tank.won ? L("胜利！", "YOU WIN") : L("游戏结束", "GAME OVER"),
                          UI_FS, 200, g_tank.won ? C_GREEN : C_RED, 255, 1);
-        draw_text_fit_cy(160, 99, L("空格 / OK 重新开始", "Space / OK: restart"),
+        char hb[48];
+        snprintf(hb, sizeof(hb), L("最高 %d", "Best %d"), cfg_tank_hi);
+        draw_text_fit_cy(160, 89, hb, UI_FS, 190, dim, 255, 1);
+        draw_text_fit_cy(160, 106, L("空格 / OK 重新开始", "Space / OK: restart"),
                          UI_FS, 204, ptxt, 255, 1);
     }
     if (g_tank.over) {
@@ -6033,7 +6416,10 @@ void app_init(void)
     car_eval(now);
     device_info_refresh();
     status_refresh_light();
-    sys_bt_info(&g_s.bt);
+    /* Bluetooth status comes from bluetoothctl (an external process).  Do not
+     * wait for it before the first frame; the deferred heavy refresh 250 ms
+     * after startup fills it in. */
+    memset(&g_s.bt, 0, sizeof(g_s.bt));
     struct tm tm;
     sys_localtime(&tm);
     snprintf(g_last_clk_str, sizeof(g_last_clk_str), "%02d:%02d", tm.tm_hour, tm.tm_min);
@@ -6072,8 +6458,14 @@ int app_sim_screen(const char *name)
     if (!strcmp(name, "help")) { g_help_open = 1; return 1; }
     if (!strcmp(name, "osd")) { osd_show(now - 300, 1, 70); g_osd_until = now + 1100; return 1; }
     if (!strcmp(name, "wifi_off")) { sys_wifi_set_enabled(0); status_refresh_light(); return 1; }
-    if (!strcmp(name, "drawer")) { g_drawer_open = 1; g_drawer_anim = 1.0f; g_drawer_sel = 0; g_drawer_t0 = now; return 1; }
+    if (!strcmp(name, "drawer")) { drawer_search_clear(); rebuild_drawer(); g_drawer_open = 1; g_drawer_anim = 1.0f; g_drawer_sel = 0; g_drawer_t0 = now; return 1; }
     if (!strcmp(name, "drawer2")) { g_drawer_open = 1; g_drawer_anim = 1.0f; g_drawer_sel = g_draw_n > 12 ? 12 : (g_draw_n > 0 ? g_draw_n - 1 : 0); g_drawer_t0 = now; return 1; }
+    if (!strcmp(name, "drawer_search")) {
+        drawer_search_clear();
+        snprintf(g_draw_search, sizeof(g_draw_search), "e");
+        drawer_filter_rebuild();
+        g_drawer_open = 1; g_drawer_anim = 1.0f; g_drawer_sel = 0; g_drawer_t0 = now; return 1;
+    }
     if (!strcmp(name, "drawer_scroll")) {
         g_drawer_open = 1; g_drawer_anim = 1.0f;
         g_drawer_sel = g_draw_n > 12 ? 12 : (g_draw_n > 0 ? g_draw_n - 1 : 0);
@@ -6150,6 +6542,13 @@ int app_sim_screen(const char *name)
         sys_bt_set_powered(1);
         BtInfo bi; if (sys_bt_info(&bi) == 0) g_s.bt = bi;
         Page p = {0}; p.kind = PAGE_ITEMS; p.cat = 4; p.sel = 0; push_page(&p); return 1;
+    }
+    if (!strcmp(name, "wifisaved")) {
+        Page p = {0}; p.kind = PAGE_WIFI; push_page(&p);
+        g_wifi_sel = 0; g_wifi_top = 0; g_wifi_tab = 1;
+        wifi_reload(); wifi_saved_reload();
+        g_wsaved_sel = 1; g_wifi_pending = 0;
+        return 1;
     }
     if (!strcmp(name, "btlist")) {
         g_bt_mode = 0; g_bt_n = sys_bt_scan(g_bt, 24, 1); g_bt_sel = 0; g_bt_top = 0; g_bt_connected_idx = 0;

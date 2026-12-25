@@ -35,11 +35,13 @@ static int sim_wifi_connected = 1;
 static int sim_bt_powered = 0;
 static int sim_bt_disc = 0;
 static char sim_bt_alias[64] = "M5StackZero";
+static int sim_bt_removed = 0; /* bitmask of sim paired devices removed */
 static int sim_ext5v = 0, sim_grove5v = 0;
 static int sim_ntp = 1;
 static int sim_adb_enabled = 0;
 static long sim_time_off = 0;
 static int sim_wifi_scan_gen = 0;
+static int sim_wifi_removed = 0; /* bitmask of saved sim networks forgotten */
 
 void sys_set_root(const char *root)
 {
@@ -275,6 +277,8 @@ char cfg_brand[24] = "ZERO";
 char cfg_ssh_host[128] = "192.168.1.1";
 char cfg_ssh_port[16] = "22";
 char cfg_ssh_user[128] = "pi";
+int cfg_snake_hi = 0;
+int cfg_tank_hi = 0;
 /* Values match QS_* in app.c: settings,bright,vol,bt,wifi,batt,power,clock. */
 int cfg_bar_order[CFG_BAR_MAX] = { 1, 8, 2, 3, 4, 5, 6, 7 };
 int cfg_bar_on[CFG_BAR_MAX] = { 1, 1, 1, 1, 1, 1, 1, 1 };
@@ -333,6 +337,8 @@ void cfg_load(void)
         else if (strcmp(k, "ssh_host") == 0) snprintf(cfg_ssh_host, sizeof(cfg_ssh_host), "%.127s", v);
         else if (strcmp(k, "ssh_port") == 0) snprintf(cfg_ssh_port, sizeof(cfg_ssh_port), "%.15s", v);
         else if (strcmp(k, "ssh_user") == 0) snprintf(cfg_ssh_user, sizeof(cfg_ssh_user), "%.127s", v);
+        else if (strcmp(k, "snake_hi") == 0) { int x = atoi(v); if (x >= 0 && x < 1000000) cfg_snake_hi = x; }
+        else if (strcmp(k, "tank_hi") == 0) { int x = atoi(v); if (x >= 0 && x < 1000000) cfg_tank_hi = x; }
         else if (strcmp(k, "bar_order") == 0) {
             int vals[CFG_BAR_MAX], n = 0, ok = 1, seen[CFG_BAR_MAX + 1] = {0};
             const char *p = v;
@@ -422,8 +428,8 @@ void cfg_save(void)
     for (int i = 0; i < CFG_BAR_MAX; i++) fprintf(f, "%s%d", i ? "," : "", cfg_bar_order[i]);
     fprintf(f, "\nbar_on=");
     for (int i = 0; i < CFG_BAR_MAX; i++) fprintf(f, "%s%d", i ? "," : "", cfg_bar_on[i] ? 1 : 0);
-    fprintf(f, "\nbrand=%s\nssh_host=%s\nssh_port=%s\nssh_user=%s\n",
-            cfg_brand, cfg_ssh_host, cfg_ssh_port, cfg_ssh_user);
+    fprintf(f, "\nbrand=%s\nssh_host=%s\nssh_port=%s\nssh_user=%s\nsnake_hi=%d\ntank_hi=%d\n",
+            cfg_brand, cfg_ssh_host, cfg_ssh_port, cfg_ssh_user, cfg_snake_hi, cfg_tank_hi);
     fclose(f);
 }
 
@@ -711,6 +717,110 @@ int sys_wifi_connect(const char *ssid, const char *pass)
     return cmd_ok_timeout(args, 26000);
 }
 
+int sys_wifi_saved(WifiSaved *out, int max)
+{
+    if (!out || max <= 0) return 0;
+    if (g_sim) {
+        int n = 0;
+        if (!(sim_wifi_removed & 1) && n < max) {
+            snprintf(out[n].uuid, sizeof(out[n].uuid), "sim-wifi-1");
+            snprintf(out[n].name, sizeof(out[n].name), "BM_WIFI_2.4G");
+            out[n].active = sim_wifi_on && sim_wifi_connected; n++;
+        }
+        if (!(sim_wifi_removed & 2) && n < max) {
+            snprintf(out[n].uuid, sizeof(out[n].uuid), "sim-wifi-2");
+            snprintf(out[n].name, sizeof(out[n].name), "BM_WIFI_5G");
+            out[n].active = 0; n++;
+        }
+        if (!(sim_wifi_removed & 4) && n < max) {
+            snprintf(out[n].uuid, sizeof(out[n].uuid), "sim-wifi-3");
+            snprintf(out[n].name, sizeof(out[n].name), "ZeroLab-Guest");
+            out[n].active = 0; n++;
+        }
+        return n;
+    }
+    char outbuf[8192];
+    char *args[] = { "nmcli", "-t", "-f", "UUID,NAME,TYPE", "connection", "show", NULL };
+    int ec = -1;
+    if (run_cmd(args, outbuf, sizeof(outbuf), &ec) < 0 || ec != 0) return 0;
+    int n = 0;
+    char *save = NULL;
+    for (char *line = strtok_r(outbuf, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+        /* Fields are colon separated; nmcli escapes ':' inside values as '\:'. */
+        char *f[3] = { NULL, NULL, NULL };
+        char *p = line;
+        for (int i = 0; i < 3; i++) {
+            f[i] = p;
+            char *next = NULL;
+            for (char *q = p; *q; q++) {
+                if (*q == '\\' && q[1]) { q++; continue; }
+                if (*q == ':') { *q = 0; next = q + 1; break; }
+            }
+            if (!next) { p = p + strlen(p); break; }
+            p = next;
+        }
+        if (!f[0] || !f[1] || !f[2]) continue;
+        if (strcmp(f[2], "802-11-wireless") != 0) continue;
+        if (n >= max) break;
+        memset(&out[n], 0, sizeof(out[n]));
+        snprintf(out[n].uuid, sizeof(out[n].uuid), "%s", f[0]);
+        snprintf(out[n].name, sizeof(out[n].name), "%s", f[1]);
+        for (int i = 0; i < n; i++) {
+            if (strcmp(out[i].uuid, out[n].uuid) == 0) { n--; break; }
+        }
+        n++;
+    }
+    return n;
+}
+
+int sys_wifi_activate(const char *uuid, const char *name)
+{
+    if (g_sim) {
+        if (name && *name) {
+            snprintf(sim_wifi_ssid, sizeof(sim_wifi_ssid), "%s", name);
+            sim_wifi_connected = sim_wifi_on ? 1 : 0;
+            return 0;
+        }
+        return -1;
+    }
+    if (uuid && *uuid) {
+        char *args[] = { "nmcli", "--wait", "20", "connection", "up", "uuid", (char *)uuid, NULL };
+        return cmd_ok_timeout(args, 24000);
+    }
+    if (name && *name) {
+        char *args[] = { "nmcli", "--wait", "20", "connection", "up", (char *)name, NULL };
+        return cmd_ok_timeout(args, 24000);
+    }
+    return -1;
+}
+
+int sys_wifi_forget(const char *uuid, const char *name)
+{
+    if (g_sim) {
+        if (uuid && strcmp(uuid, "sim-wifi-1") == 0) {
+            sim_wifi_removed |= 1;
+            sim_wifi_connected = 0;
+        } else if (uuid && strcmp(uuid, "sim-wifi-2") == 0) {
+            sim_wifi_removed |= 2;
+        } else if (uuid && strcmp(uuid, "sim-wifi-3") == 0) {
+            sim_wifi_removed |= 4;
+        } else if (name && strcmp(name, sim_wifi_ssid) == 0) {
+            sim_wifi_removed |= 1;
+            sim_wifi_connected = 0;
+        }
+        return 0;
+    }
+    if (uuid && *uuid) {
+        char *args[] = { "nmcli", "--wait", "8", "connection", "delete", "uuid", (char *)uuid, NULL };
+        if (cmd_ok(args) == 0) return 0;
+    }
+    if (name && *name) {
+        char *args[] = { "nmcli", "--wait", "8", "connection", "delete", (char *)name, NULL };
+        return cmd_ok(args);
+    }
+    return -1;
+}
+
 /* ---------------- ethernet ---------------- */
 int sys_eth_info(char lines[][96], int max)
 {
@@ -883,9 +993,9 @@ int sys_bt_scan(BtDev *devs, int max, int paired_only)
     if (!devs || max <= 0) return 0;
     int n = 0;
     if (g_sim) {
-        add_bt_dev(devs, &n, max, "AA:BB:CC:11:22:33", "M5Stack Keyboard", 1);
-        add_bt_dev(devs, &n, max, "11:22:33:44:55:66", "Pixel Buds Pro", 1);
-        add_bt_dev(devs, &n, max, "66:55:44:33:22:11", "Xbox Controller", 1);
+        if (!(sim_bt_removed & 1)) add_bt_dev(devs, &n, max, "AA:BB:CC:11:22:33", "M5Stack Keyboard", 1);
+        if (!(sim_bt_removed & 2)) add_bt_dev(devs, &n, max, "11:22:33:44:55:66", "Pixel Buds Pro", 1);
+        if (!(sim_bt_removed & 4)) add_bt_dev(devs, &n, max, "66:55:44:33:22:11", "Xbox Controller", 1);
         if (!paired_only) {
             add_bt_dev(devs, &n, max, "DE:AD:BE:EF:00:01", "BLE-HID-Device", 0);
             add_bt_dev(devs, &n, max, "F0:1A:2B:3C:4D:5E", "Cardputer-Adv", 0);
@@ -921,6 +1031,27 @@ int sys_bt_connect(const char *mac)
     if (!mac) return -1;
     if (g_sim) return 0;
     char *args[] = { "bluetoothctl", "connect", (char *)mac, NULL };
+    return cmd_ok(args);
+}
+
+int sys_bt_disconnect(const char *mac)
+{
+    if (!mac) return -1;
+    if (g_sim) return 0;
+    char *args[] = { "bluetoothctl", "disconnect", (char *)mac, NULL };
+    return cmd_ok(args);
+}
+
+int sys_bt_remove(const char *mac)
+{
+    if (!mac) return -1;
+    if (g_sim) {
+        if (!strcasecmp(mac, "AA:BB:CC:11:22:33")) sim_bt_removed |= 1;
+        else if (!strcasecmp(mac, "11:22:33:44:55:66")) sim_bt_removed |= 2;
+        else if (!strcasecmp(mac, "66:55:44:33:22:11")) sim_bt_removed |= 4;
+        return 0;
+    }
+    char *args[] = { "bluetoothctl", "remove", (char *)mac, NULL };
     return cmd_ok(args);
 }
 

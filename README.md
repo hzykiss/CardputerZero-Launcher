@@ -65,6 +65,11 @@ The device build uses `aarch64-linux-gnu-gcc -static` and requires the
   closes; Left/Right and `OK` operate as usual; tap `Space` opens the same
   edit menu; `OK` opens the app. Holding `Space` starts Move Position only if
   the app is in the carousel, otherwise a toast asks to add it first.
+- Drawer search & recents: type any printable character to filter all apps
+  by name/file (case-insensitive); Backspace or Esc clears the query before
+  closing; recently launched apps are moved to the front of the drawer. While
+  a query is active, Space is a literal character. Search and recents live in
+  the same full-app drawer; the carousel remains independently curated.
 - Move Position mode: the selected app stays centred while neighbours swap;
   icons wiggle; footer shows Move / Drop / Cancel.
 - Settings: arrow keys navigate (lists wrap around); Left/Right adjusts
@@ -94,9 +99,21 @@ The device build uses `aarch64-linux-gnu-gcc -static` and requires the
 - IP Panel: lists all IPv4 interfaces with address/prefix and UP/DOWN state,
   refreshing once per second; Up/Down selects, F1 toggles help, Esc returns.
 - Snake: OK starts/restarts; arrows (or F/X/Z/C aliases outside text entry)
-  steer; Esc pauses to READY or returns; score +10 per food.
+  steer; Esc pauses to READY or returns; score +10 per food. High score is
+  persisted as `snake_hi` and shown on READY / GAME OVER overlays.
 - Tank: arrows move, Space fires; OK/Space restarts after game over; F1
-  toggles help; Esc returns.
+  toggles help; Esc returns. High score is persisted as `tank_hi` and shown
+  on the game-over panel.
+- Network management: in Wi-Fi list Left/Right switches between scanned and
+  saved networks; saved networks accept OK to activate or Space (with
+  confirmation) to forget. Bluetooth paired list uses OK to connect/disconnect
+  and Space (with confirmation) to unpair/remove; scanning list OK connects.
+- Text fields: Ctrl+U clears the whole line, Ctrl+W deletes the last word;
+  holding Backspace repeats deletion.
+- Startup: Bluetooth status query is deferred until ~250 ms after app_init so
+  the first frame is not blocked; device logs `[boot] display+input ready`,
+  `[boot] app_init done` and `[boot] first frame` timings to stderr /
+  `/tmp/zero-launcher.log`.
 - Settings → Launcher → Top-left Name: changes the ZERO label in the top bar
   and lock screen (up to 12 bytes, saved as `brand=`).
 - Settings → Launcher → Official Desktop: switches back to the official

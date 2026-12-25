@@ -225,8 +225,16 @@ static int key_is_shift(int code) { return code == 42 || code == 54; }
 static int key_is_ctrl(int code) { return code == 29 || code == 97; }
 static int key_is_alt(int code) { return code == 56 || code == 100; }
 
+static long long boot_mono_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
+}
+
 static int device_main(void)
 {
+    long long t_boot = boot_mono_ms();
     g_sim = 0;
     signal(SIGINT, on_sig);
     signal(SIGTERM, on_sig);
@@ -239,6 +247,7 @@ static int device_main(void)
     FbDev fb;
     int kbd = wait_display_and_input(&fb);
     if (kbd < 0) return 0;
+    fprintf(stderr, "[boot] display+input ready after %lld ms\n", boot_mono_ms() - t_boot);
     g_fbdev = fb;
     g_fb_ready = 1;
     g_kbd_fd = kbd;
@@ -249,6 +258,7 @@ static int device_main(void)
         return 1;
     }
     app_init();
+    fprintf(stderr, "[boot] app_init done after %lld ms\n", boot_mono_ms() - t_boot);
     audio_init(sys_root());
     audio_set_enabled(cfg_sound);
     audio_play(SND_STARTUP);
@@ -257,12 +267,17 @@ static int device_main(void)
     int shift = 0, ctrl = 0, alt = 0, caps = 0;
     long long last_render = 0;
     int need_render = 1;
+    int first_frame = 1;
     while (!g_quit) {
         long long now = sys_now_ms();
         if (app_tick(now)) need_render = 1;
         if (need_render || now - last_render >= 5000) {
             app_render(now);
             fb_flush(&fb);
+            if (first_frame) {
+                fprintf(stderr, "[boot] first frame after %lld ms\n", boot_mono_ms() - t_boot);
+                first_frame = 0;
+            }
             last_render = now;
             need_render = 0;
         }
