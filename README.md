@@ -109,8 +109,8 @@ The device build uses `aarch64-linux-gnu-gcc -static` and requires the
   back; hold Esc for 3 seconds to close the terminal. After the shell/Python
   exits, press any key to return to the launcher. In the SSH page Up/Down
   selects Host / Port / User / Key and Left/Right moves the text cursor;
-  every field keeps F/X/Z/C as literal letters (only real arrow keys
-  navigate). Backspace deletes before the cursor and Delete deletes at the
+  Host (IP) and Port keep the F/X/Z/C arrow-key aliases, while User and Key
+  take F/X/Z/C as literal letters. Backspace deletes before the cursor and Delete deletes at the
   cursor; F2/F3 switch profiles, F4 saves a new profile, Tab saves, OK
   connects, Esc goes back, F1 toggles help.
 - IP Panel: lists all IPv4 interfaces with address/prefix and UP/DOWN state,
