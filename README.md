@@ -92,7 +92,9 @@ The device build uses `aarch64-linux-gnu-gcc -static` and requires the
   APPLaunch desktop. It runs `/usr/local/bin/zero-launcher-switch`, which
   stops the official APPLaunch process first and then lets this launcher
   resume (or starts a new one if needed). Long-pressing Esc never exits the
-  launcher; the only way back to the official desktop is this settings entry.
+  launcher itself; the only way back to the official desktop is this settings
+  entry. Holding Esc inside the built-in terminal (3 s) and Esc handling in
+  built-in apps or external programs are unchanged.
   The official desktop shows a custom `Zero Launcher` app:
   `/usr/share/APPLaunch/applications/zero-launcher.desktop` with icon
   `/usr/share/APPLaunch/share/images/zero-launcher.png`; our own app scanner
