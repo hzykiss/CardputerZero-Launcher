@@ -215,7 +215,10 @@ int  sys_ssh_known_hosts_clear(void);
 int  sys_user_rename(const char *new_name, char *msg, size_t msg_n);
 int  sys_user_set_password(const char *password, char *msg, size_t msg_n);
 
-/* Store-edition full deployment (root/sudo credentials are supplied by the user) */
-int  sys_deploy_full(const char *admin_user, const char *password, char *msg, size_t msg_n);
+/* Store-edition launcher switcher actions (credentials supplied by the user).
+ * action is "deploy" (install full launcher/autostart) or "switch" (switch
+ * the active desktop to the installed launcher). */
+int  sys_store_action(const char *action, const char *admin_user, const char *password,
+                      char *msg, size_t msg_n);
 
 #endif

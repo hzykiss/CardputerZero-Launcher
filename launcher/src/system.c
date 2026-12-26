@@ -1954,9 +1954,14 @@ int sys_user_set_password(const char *password, char *msg, size_t msg_n)
     return ec > 0 ? ec : -1;
 }
 
-int sys_deploy_full(const char *admin_user, const char *password, char *msg, size_t msg_n)
+int sys_store_action(const char *action, const char *admin_user, const char *password,
+                     char *msg, size_t msg_n)
 {
     if (msg && msg_n) msg[0] = 0;
+    if (!action || (strcmp(action, "deploy") != 0 && strcmp(action, "switch") != 0)) {
+        if (msg && msg_n) snprintf(msg, msg_n, "Invalid launcher switcher action");
+        return -1;
+    }
     if (!admin_user || !*admin_user || strlen(admin_user) > 32) {
         if (msg && msg_n) snprintf(msg, msg_n, "Invalid administrator username");
         return -1;
@@ -1977,10 +1982,10 @@ int sys_deploy_full(const char *admin_user, const char *password, char *msg, siz
     int ec = -1;
     char *args[] = {
         "/usr/bin/python3",
-        "/usr/share/APPLaunch/share/zero-launcher/zero-deploy.py",
-        "--user", (char *)admin_user, "--switch", NULL
+        "/usr/share/APPLaunch/share/zero-launcher-switcher/zero-deploy.py",
+        "--user", (char *)admin_user, "--action", (char *)action, NULL
     };
-    int r = run_cmd_input_timeout(args, input, out, sizeof(out), &ec, 30000);
+    int r = run_cmd_input_timeout(args, input, out, sizeof(out), &ec, 60000);
     wipe_secret(input, sizeof(input));
     if (r < 0) {
         if (msg && msg_n) snprintf(msg, msg_n, "Cannot start deployment helper");
@@ -1988,7 +1993,7 @@ int sys_deploy_full(const char *admin_user, const char *password, char *msg, siz
     }
     if (ec == 0) return 0;
     if (ec == 124) {
-        if (msg && msg_n) snprintf(msg, msg_n, "Deployment timed out");
+        if (msg && msg_n) snprintf(msg, msg_n, "Operation timed out");
         return 124;
     }
     const char *mark = strstr(out, "ZERO_DEPLOY_ERR:");
@@ -2000,6 +2005,6 @@ int sys_deploy_full(const char *admin_user, const char *password, char *msg, siz
         if (msg && msg_n) { memcpy(msg, mark, n); msg[n] = 0; }
         if (n > 0) return ec > 0 ? ec : -1;
     }
-    helper_message(out, msg, msg_n, "Deployment failed");
+    helper_message(out, msg, msg_n, "Operation failed");
     return ec > 0 ? ec : -1;
 }

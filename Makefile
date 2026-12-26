@@ -1,6 +1,6 @@
 # Top-level convenience targets for the CardputerZero AppStore package.
 
-.PHONY: all package deb check host device shots version clean
+.PHONY: all package deb check host device shots switch-shots version clean
 
 all: package
 
@@ -20,6 +20,9 @@ device:
 
 shots:
 	$(MAKE) -C launcher shots
+
+switch-shots:
+	$(MAKE) -C launcher switch-shots
 
 version:
 	@$(MAKE) -s --no-print-directory -C launcher version

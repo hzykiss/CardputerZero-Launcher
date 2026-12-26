@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=Zero Launcher Switcher
+Name[zh_CN]=Zero 启动器切换
+Comment=Configure admin credentials, deploy Zero Launcher, and switch to it
+Comment[zh_CN]=配置管理员凭据，完整部署 Zero 启动器并切换
+Exec=/usr/share/APPLaunch/bin/zero-launcher-switcher
+Icon=share/images/zero-launcher-switcher.png
+Terminal=false
+Type=Application
+Categories=System;Utility;
+StartupNotify=false
+DesktopNames=zero-launcher-switcher

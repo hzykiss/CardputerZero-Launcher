@@ -8,7 +8,7 @@
 - rg34xxsp 风格界面：顶栏、底部按键提示、弹性滑动应用栏、全量应用抽屉、应用管理菜单、设置分类与条目页面。
 - 图标、字体与音效使用 Cardputer Zero 官方 APPLaunch 资源；界面支持简体中文/英文。
 - 内置官方内嵌应用：设置、应用商店、CLI（优先 zsh，否则 bash）、Python、SSH 客户端、IP 面板、计算器、贪吃蛇、坦克大战。CLI/Python/SSH 使用真实 PTY 的嵌入式终端页面，支持交互输入与回滚滚动。
-- 启动器设置新增“左上角名称”（自定义顶栏/锁屏的 ZERO 名称，最多 12 字节）、“完整部署到系统”（应用内输入 root/当前用户凭据安装 `/usr/local` 全套文件）和“切换到官方桌面”；官方桌面增加 `Zero Launcher` 应用（`zero-launcher.desktop`，带独立图标）可切回本启动器。
+- 启动器设置支持“左上角名称”（自定义顶栏/锁屏的 ZERO 名称，最多 12 字节）和“切换到官方桌面”；官方桌面增加 `Zero Launcher` 应用（`zero-launcher.desktop`，带独立图标）可切回本启动器。完整的部署/切换入口不是启动器设置项，而是单独发布到商店的 **零启动器切换（Zero Launcher Switcher）** 应用。
 - 抽屉里只有当前高亮选中的应用在按当前字体/界面缩放测得的宽度确实超过格子可显示宽度时才会滚动，其它过长名称显示省略号；切换回官方桌面时先停止官方 APPLaunch 进程，长按 Esc 不会退出本启动器。长按 Esc 退出其它程序的能力保持不变：内置终端里按住 Esc 3 秒仍退出 CLI/Python/SSH，Snake/Tank/IP/SSH 表单仍响应 Esc，外部应用运行时本启动器阻塞等待、不拦截其按键。
 - 设备信息与设置预览内存按“已用/总量 MB”显示（例如 `186/353 MB`）。
 - 轻量运行内存：字体文件按需 mmap（中文回退体不再整份读入），Nerd/终端字体与列表大图标按需加载，字形位图按需栅格化并只保留 1024 条缓存；9 个官方音效共用解码结果、启动只解码启动音与按键音，其余首次播放时再解码（设备上启动器总 RSS 约 8.9 MB，其中 launcher 自身匿名内存约 2.4 MB）。
@@ -307,9 +307,10 @@ sudo usermod -s /usr/bin/zsh hzy
 
 ```bash
 cd /home/hzy/CardputerZero-Launcher/launcher
-make host      # build/launcher-host
-make device    # build/zero-launcher (aarch64 static)
-make shots     # 生成模拟器截图
+make host      # build/launcher-host 和 zero-launcher-switcher-host
+make device    # build/zero-launcher 和 zero-launcher-switcher（aarch64 static）
+make shots     # 生成启动器模拟器截图
+make switch-shots  # 生成切换应用模拟器截图（build/switch-shots）
 ```
 
 ### 构建 CardputerZero AppStore 安装包
@@ -321,29 +322,39 @@ make package   # 等价于 ./packaging/build-deb.sh
 make check     # 构建并自检元数据、图标、截图与 .deb
 ```
 
-产物在 `dist/zero-launcher_<版本>_arm64.deb`，版本与二进制内嵌的每次构建时间戳版本一致。包内容遵循官方开发规范：
+商店发布的是独立应用 **零启动器切换 / Zero Launcher Switcher**（`package_name=zero-launcher-switcher`），不是完整版启动器本身。产物在 `dist/zero-launcher-switcher_<版本>_arm64.deb`，版本与二进制内嵌的每次构建时间戳版本一致。包内容遵循官方开发规范：
 
-- `/usr/share/APPLaunch/bin/zero-launcher`（0755，静态 aarch64 ELF）
-- `/usr/share/APPLaunch/applications/zero-launcher.desktop`（`Exec=/usr/share/APPLaunch/bin/zero-launcher`，`Icon=share/images/zero-launcher.png`，`Terminal=false`）
-- `/usr/share/APPLaunch/share/images/zero-launcher.png`
-- `/usr/share/APPLaunch/share/zero-launcher/`（`zero-deploy.py`、`zero-priv`、`zero-launcher-switch`、`zero-launcher-run`、`zero-launcher.desktop`、`zero-launcher.png`、`bash_profile.snippet`，供应用内“完整部署到系统”使用）
-- `/usr/share/doc/zero-launcher/{README.md,LICENSE,copyright}`
+- `/usr/share/APPLaunch/bin/zero-launcher-switcher`（0755，静态 aarch64 ELF，切换/部署工具本体）
+- `/usr/share/APPLaunch/applications/zero-launcher-switcher.desktop`（商店应用入口，`Exec=/usr/share/APPLaunch/bin/zero-launcher-switcher`，`Icon=share/images/zero-launcher-switcher.png`）
+- `/usr/share/APPLaunch/share/images/zero-launcher-switcher.png`（256×256）
+- `/usr/share/APPLaunch/share/zero-launcher-switcher/`（运行时部署负载：完整版 `zero-launcher` 二进制、`zero-deploy.py`、`zero-priv`、`zero-launcher-switch`、`zero-launcher-run`、完整启动器的 `zero-launcher.desktop`、`zero-launcher.png` 和 tty1 自启守卫片段 `bash_profile.snippet`）
+- `/usr/share/doc/zero-launcher-switcher/{README.md,LICENSE,copyright}`
 
-`.deb` 本身不安装 `/usr/local` 文件、不安装 root 权限的 systemd 系统服务；字体、音效和内置应用图片沿用 CardputerZero APPLaunch 自带的运行时资源。应用商店上架信息在根目录 `app-builder.json`（名称、简介、分类、权限声明、作者、许可证、仓库），商店图标为 `packaging/icon.png`（256×256 PNG），6 张 320×170 截图位于 `screenshots/`。`packaging/check-package.py` 会按商店规范校验元数据并检查 `.deb`（安装路径、属主/权限、setuid、ELF 架构、desktop 入口、部署负载和文件清单）。`dist/` 已在 `.gitignore` 中忽略，发布时用 `czdev publish` 上传 `.deb`。
+`.deb` 本身不安装 `/usr/local` 文件、不安装 root 权限的 systemd 系统服务；部署由用户在应用内完成认证后才把负载安装到系统目录。字体、音效和内置应用图片沿用 CardputerZero APPLaunch 自带的运行时资源。应用商店上架信息在根目录 `app-builder.json`（显示名、简介、分类、权限声明、作者、许可证、仓库、share_code），商店图标为 `packaging/icon.png`（256×256 PNG），6 张 320×170 截图位于 `screenshots/`。`packaging/check-package.py` 会按商店规范校验元数据并检查 `.deb`（安装路径、属主/权限、setuid、ELF 架构、desktop 入口、全部部署负载和文件清单）。`dist/` 已在 `.gitignore` 中忽略，发布时用 `czdev publish` 上传 `.deb`。
 
-### 应用内完整部署（商店版）
+### 启动器切换商店应用（Zero Launcher Switcher）
 
-从 AppStore 安装商店版 `.deb` 后，不必 SSH：打开 **设置 → 启动器 → 完整部署到系统**（`Full Deployment`）。界面会先要求输入管理员用户名（默认 `root`，也可输入当前登录用户名），再进入隐藏输入密码页；用户名和密码只用于本次提权，密码不保存、不写入日志，部署完成后的空闲/返回会自动清空。
+从 AppStore 安装 `.deb` 后，在官方 APPLaunch 桌面点击 **Zero Launcher Switcher / 零启动器切换**。界面顶部是“管理员”和“密码”两个输入框，底部是 **部署 / Deploy** 与 **切换到启动器 / Switch Launcher** 两个按钮：
 
-提权与执行流程（脚本位于包内 `/usr/share/APPLaunch/share/zero-launcher/zero-deploy.py`）：
+1. **填写管理员与密码**：管理员字段默认 `root`，也可以填当前登录用户名；密码输入框默认隐藏，按 `Tab`（或 `Ctrl+R`）显示/隐藏，`Ctrl+U` 清空，方向键/Home/End/退格/Delete 编辑。`Up/Down` 在管理员、密码、部署按钮、切换按钮之间移动焦点。
+2. **部署（Deploy）**：按 Enter 或 Space 打开确认框，确认后以当前输入认证（`root` 走 `su` 的 PTY 密码提示，当前登录用户走 `sudo -S -p "" -u root`），执行包内 `/usr/share/APPLaunch/share/zero-launcher-switcher/zero-deploy.py --user <管理员> --action deploy`。用户名只允许 `root` 或当前用户，格式/空密码会在界面提示；认证失败、超时或部署错误会显示原因。
+3. **部署内容**：安装 `/usr/local/bin/zero-launcher`（完整版启动器）、`zero-priv`、`zero-launcher-switch`、`zero-launcher-run`（0755）；写入 `/etc/sudoers.d/zero-launcher`（0440，先经 `visudo -cf` 校验）；向当前用户的 `~/.zprofile` 与 `~/.bash_profile` 追加 tty1 自启守卫；写入 `getty@tty1` 自动登录 drop-in；安装 `/usr/share/APPLaunch/applications/zero-launcher.desktop`（`Exec=/usr/local/bin/zero-launcher-switch`）和图标；屏蔽 `fb_load.service` 与官方用户的 `APPLaunch.service` 自启、必要时禁用 lightdm。过程中任一步骤失败会恢复备份并重新启用相关服务。密码只经 stdin 交给提权进程，不保存、不写入日志；成功提示“部署完成，可以切换到启动器”。
+4. **切换到启动器（Switch Launcher）**：已部署（四个 `/usr/local/bin` 文件均存在且可执行）后按钮可用。点击需再次输入管理员密码并打开“切换到启动器？”确认框；确认后调用 `zero-deploy.py --user <管理员> --action switch`，它会安排一个独立的 root 临时 worker（`systemd-run`，失败时直接后台拉起 worker）。worker 重新写入自启规则/屏蔽项、停止官方 `APPLaunch` 与切换应用、停止 `getty@tty1` 并重新启动它；tty1 自动登录的 shell 通过 `~/.zprofile`/`~/.bash_profile` 执行 `zero-launcher-run`，随后出现完整版 Zero 启动器。若等待 `zero-launcher` 进程超时，worker 还会以当前用户身份兜底拉起 `zero-launcher-run`。切换日志在 `/var/log/zero-launcher-switch.log`，部署日志在 `/var/log/zero-launcher-deploy.log`。
 
-- 输入 `root`：通过 `su - root` 的 PTY 密码提示认证，以 `root` 执行 `--apply`；
-- 输入当前登录用户：通过 `sudo -S -p "" -u root` 认证后以 `root` 执行 `--apply`（即使用设备上的 `sudo` 权限）；
-- 用户名不是 `root`/当前用户、密码错误或目标账号不是普通用户时，拒绝操作并在界面提示错误原因；
-- `--apply` 以 root 安装 `zero-launcher`、`zero-priv`、`zero-launcher-switch`、`zero-launcher-run` 到 `/usr/local/bin`（0755），生成 `/etc/sudoers.d/zero-launcher`（0440，先经 `visudo -cf` 校验），向当前用户 `~/.zprofile` 和 `~/.bash_profile` 追加 tty1 自启守卫，安装官方桌面的 `Zero Launcher` desktop 入口和图标，停止 `fb_load.service`，最后通过 `systemd-run --on-active=1` 延迟重启 `getty@tty1` 使新启动器接管屏幕；
-- 安装过程出错会打印 `ZERO_DEPLOY_ERR` 并反馈到启动器提示；重复执行是幂等的（已存在的守卫不会重复追加）。
+该流程效果与下文“设备部署”的手工步骤一致，完整启动器保留全部设置、用户改名/改密、SSH、终端、存储/诊断等功能（`zero-priv` 与 sudoers 规则已安装）。先部署再切换是正常顺序；如果系统已经具备手工部署的文件，切换按钮也可以直接使用。
 
-该流程等同于下文“设备部署”的手工步骤，适合在商店版应用内完成一次性系统级部署。
+模拟器与截图：
+
+```bash
+cd /home/hzy/CardputerZero-Launcher/launcher
+ZERO_LAUNCHER_CFG=/tmp/conf ./build/launcher-host --screen home /tmp/home.ppm zh
+ZERO_LAUNCHER_CFG=/tmp/conf ./build/zero-launcher-switcher-host --screen main /tmp/switcher.ppm zh
+ZERO_LAUNCHER_CFG=/tmp/conf ./build/zero-launcher-switcher-host --screen edit /tmp/edit.ppm zh
+ZERO_LAUNCHER_CFG=/tmp/conf ./build/zero-launcher-switcher-host --screen deploy /tmp/deploy.ppm zh
+ZERO_LAUNCHER_CFG=/tmp/conf ./build/zero-launcher-switcher-host --screen switch-confirm /tmp/switch.ppm zh
+```
+
+切换应用可用场景：`main`、`edit`、`reveal`、`deploy`、`confirm`、`deployed`、`switch-confirm`、`switching`、`error`；完整启动器常用场景：`home`、`drawer`、`menu`、`screen`、`wifi`、`wifilist`、`bt`、`lock`、`confirm`、`bar_edit`、`bar_custom`、`bar_nozero`、`help`、`osd`、`wifi_off`。
 
 模拟器：
 
@@ -358,7 +369,7 @@ ZERO_LAUNCHER_CFG=/tmp/conf ./build/launcher-host --screen bar_edit /tmp/bar_edi
 
 设备：`192.168.88.180`（`hzy`，自动登录 `getty@tty1`）。LightDM 与官方 APPLaunch 用户服务已停用/移除。
 
-商店版用户可直接在应用内使用“完整部署到系统”（见上文“应用内完整部署（商店版）”），无需手工执行以下命令；下面是开发机/构建机的等价手工流程。
+商店版用户在官方 APPLaunch 里打开 **Zero Launcher Switcher** 应用，填写管理员与密码，先点“部署”再点“切换到启动器”即可（见上文“启动器切换商店应用”），无需手工执行以下命令；下面是开发机/构建机的等价手工流程。
 
 1. 构建：`make host && make device`。
 2. 上传并安装到 root 所属路径：

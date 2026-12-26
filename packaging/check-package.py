@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Validate Zero Launcher AppStore metadata and the built arm64 .deb.
+"""Validate Zero Launcher Switcher AppStore metadata and the built arm64 .deb.
 
 This is a self-contained local check of the public CardputerZero packaging
 requirements: app-builder.json metadata, 256px icon, 320x170 screenshots,
-/dpkg-deb-compatible ar layout, allowed install paths, ownership/modes and the
-desktop entry pointing at the installed binary/icon.
+/dpkg-deb-compatible ar layout, allowed install paths, ownership/modes, the
+desktop entry pointing at the switcher binary/icon, and the bundled deployment
+payload (full launcher, privileged helper, autostart guard and switch desktop).
 """
 from __future__ import annotations
 
@@ -249,8 +250,9 @@ def check_deb(raw: dict, deb: Path) -> None:
         fail("desktop Terminal must be false")
     if entry.get("Icon") != f"share/images/{pkg}.png":
         fail(f"desktop Icon must be share/images/{pkg}.png, got {entry.get('Icon')!r}")
-    deploy_dir = "usr/share/APPLaunch/share/zero-launcher"
+    deploy_dir = f"usr/share/APPLaunch/share/{pkg}"
     deploy_files = {
+        f"{deploy_dir}/zero-launcher": 0o755,
         f"{deploy_dir}/zero-deploy.py": 0o755,
         f"{deploy_dir}/zero-priv": 0o755,
         f"{deploy_dir}/zero-launcher-switch": 0o755,
@@ -264,17 +266,23 @@ def check_deb(raw: dict, deb: Path) -> None:
             fail(f"missing deployment payload: {rel}")
         if members[rel][0].mode & 0o777 != mode:
             fail(f"deployment payload mode mismatch: {rel} (want {mode:o})")
+    deploy_launcher = members[f"{deploy_dir}/zero-launcher"][1] or b""
+    if len(deploy_launcher) < 20 or deploy_launcher[:4] != b"\x7fELF" or int.from_bytes(deploy_launcher[18:20], "little") != 183:
+        fail("deployment payload full launcher is not a little-endian AArch64 ELF")
     deploy_script = (members[f"{deploy_dir}/zero-deploy.py"][1] or b"").decode("utf-8")
-    if "--target-user" not in deploy_script or "getpwnam" not in deploy_script:
-        fail("deployment payload helper is incomplete")
+    for needle in ("--target-user", "--apply-deploy", "--apply-switch", "getpwnam"):
+        if needle not in deploy_script:
+            fail(f"deployment payload helper is incomplete (missing {needle})")
     guard = (members[f"{deploy_dir}/bash_profile.snippet"][1] or b"").decode("utf-8")
     if "/usr/local/bin/zero-launcher-run" not in guard or "/dev/tty1" not in guard:
         fail("deployment payload tty1 guard is incomplete")
     deploy_desktop = (members[f"{deploy_dir}/zero-launcher.desktop"][1] or b"").decode("utf-8")
-    if "Exec=/usr/local/bin/zero-launcher-switch" not in deploy_desktop:
+    if "Exec=/usr/local/bin/zero-launcher-switch" not in deploy_desktop or "Icon=share/images/zero-launcher.png" not in deploy_desktop:
         fail("deployment payload desktop does not switch to the installed launcher")
+    if not (members[f"{deploy_dir}/zero-launcher.png"][1] or b"").startswith(PNG_SIG):
+        fail("deployment payload launcher icon is not a PNG")
     bytes_size = sum(len(d or b"") for _m, d in members.values())
-    ok(f"deb structure, arm64 ELF, paths/owner/0755, desktop entry, deployment payload, {len(members)} entries, {bytes_size} bytes payload, version {version}")
+    ok(f"deb structure, switcher + full launcher arm64 ELF, paths/owner/0755, desktop entry, deployment payload, {len(members)} entries, {bytes_size} bytes payload, version {version}")
 
 
 def main() -> None:

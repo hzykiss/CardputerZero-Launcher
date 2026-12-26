@@ -39,16 +39,16 @@ host simulator from the same UI code:
 
 ## Layout
 
-- `launcher/src/` — launcher source (`gfx`, `system`, `app`, `main`, `lunar`, `audio`, `term`)
+- `launcher/src/` — launcher source (`gfx`, `system`, `app`, `main`, `lunar`, `audio`, `term`) and the standalone `switcher.c` store app
 - `launcher/third_party/` — `stb_image.h`, `stb_truetype.h`, `miniaudio.h`
 - `launcher/test-assets/` — assets used by the host simulator
-- `launcher/device/` — `zero-priv` privileged helper and desktop file
+- `launcher/device/` — `zero-priv` privileged helper, `zero-deploy.py` deployment bootstrap and desktop files
 - `launcher/deploy/` — autostart/deploy helpers
 - `launcher/Makefile` — host, device and screenshot targets
-- `app-builder.json` — CardputerZero AppStore metadata (package, listing, permissions, icon/screenshots)
-- `screenshots/` — 320×170 AppStore screenshots generated from the host simulator
-- `packaging/` — 256×256 store icon, desktop entry, `.deb` builder and package self-check
-- `Makefile` — top-level `package` / `check` / `host` / `device` / `shots` convenience targets
+- `app-builder.json` — CardputerZero AppStore metadata for the standalone **Zero Launcher Switcher** app
+- `screenshots/` — 320×170 AppStore screenshots of the switcher generated from the host simulator
+- `packaging/` — switcher store icon/desktop template, `.deb` builder and package self-check
+- `Makefile` — top-level `package` / `check` / `host` / `device` / `shots` / `switch-shots` convenience targets
 - `docs/screenshots/` — README screenshots (device framebuffer + host simulator)
 - `docs/USAGE-CN.md` — detailed controls, configuration and deployment notes (Chinese)
 
@@ -60,9 +60,10 @@ it is available at https://github.com/CardputerZero/launcher.
 ```sh
 cd launcher
 make version    # print the auto-generated build version
-make host       # build/launcher-host (host simulator)
-make device     # build/zero-launcher (aarch64 static binary)
-make shots      # render simulator screenshots to build/shots
+make host       # build/launcher-host and zero-launcher-switcher-host simulators
+make device     # build/zero-launcher and zero-launcher-switcher (aarch64 static)
+make shots      # render launcher simulator screenshots to build/shots
+make switch-shots  # render switcher screenshots to build/switch-shots
 ```
 
 Each build embeds a timestamped version such as
@@ -91,27 +92,33 @@ make package      # same as: ./packaging/build-deb.sh
 make check        # build and validate metadata, icon, screenshots and .deb
 ```
 
-The package is written to `dist/zero-launcher_<version>_arm64.deb`, using the
-same timestamped per-build version embedded in the binary. It follows the
-official CardputerZero package layout:
+CardputerZero AppStore publishes **Zero Launcher Switcher** (`package_name`
+`zero-launcher-switcher`): the store app is a small framebuffer launcher
+switching/deployment tool, separate from the full launcher. The package is
+written to `dist/zero-launcher-switcher_<version>_arm64.deb`, using the same
+timestamped per-build version embedded in the binary, and follows the official
+CardputerZero package layout:
 
-- `/usr/share/APPLaunch/bin/zero-launcher` (0755, static arm64 ELF)
-- `/usr/share/APPLaunch/applications/zero-launcher.desktop` (Exec and Icon point at the installed files)
-- `/usr/share/APPLaunch/share/images/zero-launcher.png`
-- `/usr/share/APPLaunch/share/zero-launcher/` — payload used by the optional
-  in-app Full Deployment (privileged helper, switch/run supervisors, desktop
-  entry, icon and tty1 guard snippet)
-- `/usr/share/doc/zero-launcher/{README.md,LICENSE,copyright}`
+- `/usr/share/APPLaunch/bin/zero-launcher-switcher` (0755, static arm64 ELF)
+- `/usr/share/APPLaunch/applications/zero-launcher-switcher.desktop` (the
+  store app entry, with the switcher icon)
+- `/usr/share/APPLaunch/share/images/zero-launcher-switcher.png`
+- `/usr/share/APPLaunch/share/zero-launcher-switcher/` — deployment payload:
+  full `zero-launcher` binary, `zero-deploy.py`, `zero-priv`,
+  `zero-launcher-switch`, `zero-launcher-run`, the launcher desktop entry,
+  launcher icon and the tty1 profile-guard snippet
+- `/usr/share/doc/zero-launcher-switcher/{README.md,LICENSE,copyright}`
 
 No root systemd service or `/usr/local` files are installed by the `.deb`
-itself; the launcher uses the fonts, sounds and images already supplied by
-CardputerZero APPLaunch. The store listing metadata lives in `app-builder.json`
-(title, summary, categories, permissions, 256×256 icon, six 320×170
-screenshots, MIT license, author and repository).
+itself; the helper copies and authenticates at runtime after the user enters
+admin credentials. The switcher app runs with the normal user privileges and
+uses the fonts supplied by CardputerZero APPLaunch. The store listing metadata
+lives in `app-builder.json` (title, summary, categories, permissions, 256×256
+icon, six 320×170 screenshots, MIT license, author and repository).
 `packaging/check-package.py` checks the same metadata rules and inspects the
-`.deb` archive (paths, owner/mode, setuid bits, ELF architecture, desktop entry
-and deployment payload). `dist/` is git-ignored; upload the `.deb` with
-`czdev publish` when publishing a release.
+`.deb` archive (paths, owner/mode, setuid bits, ELF architecture, desktop
+entry and every deployment payload file). `dist/` is git-ignored; upload the
+`.deb` with `czdev publish` when publishing a release.
 
 ## Controls (summary)
 
@@ -224,18 +231,25 @@ and deployment payload). `dist/` is git-ignored; upload the `.deb` with
 - Build version: `make version` prints the auto-generated build stamp
   (`YYYY.MM.DD.HHMMSS.r<git-count>` with `-dirty`/`+sha`); the version shown in
   About/Diagnostics changes on every build and is not fixed at 1.0.
-- Settings → Launcher → Full Deployment: available from the AppStore package.
-  Asks for `root` (default) or the current login user name, then its password
-  (entered through the masked password page and kept only in memory for this
-  attempt). It uses `su` for `root` or `sudo -S` for the current user and runs
-  the packaged `/usr/share/APPLaunch/share/zero-launcher/zero-deploy.py`
-  helper, which performs the same full device deployment as the manual project
-  flow: installs `/usr/local/bin/{zero-launcher,zero-priv,zero-launcher-switch,zero-launcher-run}`,
+- Store app **Zero Launcher Switcher**: installed separately from the
+  CardputerZero AppStore (`zero-launcher-switcher`). It is a normal-user
+  framebuffer app shown in official APPLaunch. Enter the administrator name
+  (`root` by default, or the current login user) and password in its two masked
+  fields; `Tab` shows/hides the password. **Deploy** authenticates with `su`
+  for `root` or `sudo -S` for the current user and runs the packaged
+  `/usr/share/APPLaunch/share/zero-launcher-switcher/zero-deploy.py`, which
+  performs the same full device deployment as the manual project flow:
+  installs `/usr/local/bin/{zero-launcher,zero-priv,zero-launcher-switch,zero-launcher-run}`,
   `/etc/sudoers.d/zero-launcher` (validated with `visudo`), the tty1 guard in
-  `~/.zprofile`/`~/.bash_profile`, and the official-desktop entry and icon;
-  stops `fb_load.service`; then schedules `systemctl restart getty@tty1`.
-  Passwords are never saved or written to logs. Wrong credentials or helper
-  errors are reported in a toast.
+  `~/.zprofile`/`~/.bash_profile`, the getty autologin drop-in and desktop
+  entries/icons, masks `fb_load.service` and the official user `APPLaunch`
+  service, and handles failures with rollback. After deployment succeeds the
+  **Switch Launcher** button becomes available: it asks for the password again,
+  confirms, and schedules a root worker that stops the official APPLaunch and
+  the switcher, restarts `getty@tty1`, and launches the full launcher. The
+  password is only passed through stdin for that operation and is never saved
+  or logged. The switcher is not inside the full launcher settings; the full
+  launcher's own Launcher settings contain only its name/bar/switch actions.
 - Settings → Launcher → Top-left Name: changes the ZERO label in the top bar
   and lock screen (up to 12 bytes, saved as `brand=`).
 - Settings → Launcher → Official Desktop: switches back to the official
@@ -282,15 +296,17 @@ Device logs are written to `/tmp/zero-launcher.log`. The official `fb_load`
 service must not be running (`sudo systemctl stop fb_load.service`), otherwise
 it holds the display while waiting for the official APPLaunch binary.
 
-When installed from the CardputerZero AppStore `.deb`, the same full deployment
-can be done on-device without SSH: open **Settings → Launcher → Full
-Deployment**, enter `root` or the current user name and its password. The
-packaged helper (`/usr/share/APPLaunch/share/zero-launcher/zero-deploy.py`)
-installs exactly the files shown above, writes the sudoers rule and tty1 shell
-guards, installs the official-desktop launcher entry/icon, stops `fb_load`, and
-restarts `getty@tty1`; the password is passed only through stdin for `su`/`sudo`
-authentication and is not stored or logged. See
-[docs/USAGE-CN.md](docs/USAGE-CN.md#应用内完整部署商店版) for details.
+When installed from the CardputerZero AppStore, the standalone **Zero Launcher
+Switcher** app performs the same full deployment on-device without SSH: open
+it from official APPLaunch, enter the admin name (`root` or current login
+user) and password, press **Deploy**, then after success press **Switch
+Launcher**. The packaged helper
+(`/usr/share/APPLaunch/share/zero-launcher-switcher/zero-deploy.py`) installs
+exactly the files shown above, writes the sudoers rule and tty1 shell guards,
+installs the desktop entries/icons, masks `fb_load`/official-user-APPLaunch
+autostart, and the switch worker restarts `getty@tty1`. Password input is
+passed only through stdin for `su`/`sudo` authentication and is never stored or
+logged. See [docs/USAGE-CN.md](docs/USAGE-CN.md#启动器切换商店应用) for details.
 
 ## CLI terminal, zsh and Powerlevel10k
 
