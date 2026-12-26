@@ -5873,7 +5873,8 @@ static void draw_pixel_cardputer(int x0, int y0, int u)
             gfx_fill_rect((float)(kx + 1), (float)ky, (float)(kw - 2), 1.0f, RGB565(198, 211, 230));
         }
     }
-    gfx_circle((float)(x0 + W - 5 * u), (float)(y0 + 5 * u), (float)(0.9f * u),
+    /* status LED sits at the device's upper-right corner, not on the screen bezel */
+    gfx_circle((float)(x0 + W - 2.5f * u), (float)(y0 + 3.0f * u), (float)(0.8f * u),
                g_s.wifi_en ? C_GREEN : RGB565(64, 84, 70), 255);
 }
 
