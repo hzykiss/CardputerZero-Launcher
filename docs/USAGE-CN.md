@@ -312,6 +312,24 @@ make device    # build/zero-launcher (aarch64 static)
 make shots     # 生成模拟器截图
 ```
 
+### 构建 CardputerZero AppStore 安装包
+
+在仓库根目录运行：
+
+```bash
+make package   # 等价于 ./packaging/build-deb.sh
+make check     # 构建并自检元数据、图标、截图与 .deb
+```
+
+产物在 `dist/zero-launcher_<版本>_arm64.deb`，版本与二进制内嵌的每次构建时间戳版本一致。包内容遵循官方开发规范：
+
+- `/usr/share/APPLaunch/bin/zero-launcher`（0755，静态 aarch64 ELF）
+- `/usr/share/APPLaunch/applications/zero-launcher.desktop`（`Exec=/usr/share/APPLaunch/bin/zero-launcher`，`Icon=share/images/zero-launcher.png`，`Terminal=false`）
+- `/usr/share/APPLaunch/share/images/zero-launcher.png`
+- `/usr/share/doc/zero-launcher/{README.md,LICENSE,copyright}`
+
+不安装 `/usr/local` 文件、不安装 root 权限的 systemd 系统服务；字体、音效和内置应用图片沿用 CardputerZero APPLaunch 自带的运行时资源。应用商店上架信息在根目录 `app-builder.json`（名称、简介、分类、权限声明、作者、许可证、仓库），商店图标为 `packaging/icon.png`（256×256 PNG），6 张 320×170 截图位于 `screenshots/`。`packaging/check-package.py` 会按商店规范校验元数据并检查 `.deb`（安装路径、属主/权限、setuid、ELF 架构、desktop 入口和文件清单）。`dist/` 已在 `.gitignore` 中忽略，发布时用 `czdev publish` 上传 `.deb`。
+
 模拟器：
 
 ```bash

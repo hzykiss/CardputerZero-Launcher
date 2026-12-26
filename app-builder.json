@@ -1,0 +1,43 @@
+{
+  "package_name": "zero-launcher",
+  "version": "2026.12.26",
+  "app_name": "Zero Launcher",
+  "bin_name": "zero-launcher",
+  "description": "Native framebuffer launcher for Cardputer Zero",
+  "store": {
+    "summary": "Fast native launcher for Cardputer Zero: settings, SSH, CLI and storage tools.",
+    "description": "Zero Launcher is a lightweight C11 framebuffer launcher for M5Stack Cardputer Zero. It offers an elastic app carousel and full app drawer, quick settings, 13 settings categories, Wi-Fi/Bluetooth/network management, built-in CLI, Python and SSH PTY terminals, storage and USB tools, battery health and diagnostics, user account management, multiple font profiles, and English/Simplified Chinese UI. Each build embeds a timestamped version.",
+    "categories": ["System Tools", "Development"],
+    "screenshots": [
+      "screenshots/home.png",
+      "screenshots/cats.png",
+      "screenshots/screen.png",
+      "screenshots/ssh.png",
+      "screenshots/storage.png",
+      "screenshots/cli.png"
+    ],
+    "icon": "packaging/icon.png",
+    "license": "MIT",
+    "source_repo": "https://github.com/hzykiss/CardputerZero-Launcher",
+    "author": {
+      "github": "hzykiss",
+      "display_name": "hzykiss"
+    },
+    "share_code": "ZLCH",
+    "permissions": {
+      "camera": false,
+      "microphone": false,
+      "imu": false,
+      "network": true,
+      "additional_hardware": true,
+      "background_service": false,
+      "external_display": false
+    },
+    "locales": {
+      "zh-CN": {
+        "title": "Zero 启动器",
+        "summary": "Cardputer Zero 原生高性能启动器，支持设置、SSH、CLI 与存储工具。"
+      }
+    }
+  }
+}

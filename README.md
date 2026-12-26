@@ -45,6 +45,10 @@ host simulator from the same UI code:
 - `launcher/device/` — `zero-priv` privileged helper and desktop file
 - `launcher/deploy/` — autostart/deploy helpers
 - `launcher/Makefile` — host, device and screenshot targets
+- `app-builder.json` — CardputerZero AppStore metadata (package, listing, permissions, icon/screenshots)
+- `screenshots/` — 320×170 AppStore screenshots generated from the host simulator
+- `packaging/` — 256×256 store icon, desktop entry, `.deb` builder and package self-check
+- `Makefile` — top-level `package` / `check` / `host` / `device` / `shots` convenience targets
 - `docs/screenshots/` — README screenshots (device framebuffer + host simulator)
 - `docs/USAGE-CN.md` — detailed controls, configuration and deployment notes (Chinese)
 
@@ -78,10 +82,38 @@ ZERO_LAUNCHER_CFG=/tmp/zero-launcher-sim.conf \
 The device build uses `aarch64-linux-gnu-gcc -static` and requires the
 `audio`/`lunar` sources plus `-lm -ldl -lpthread`.
 
+### Build the CardputerZero AppStore package
+
+From the repository root:
+
+```sh
+make package      # same as: ./packaging/build-deb.sh
+make check        # build and validate metadata, icon, screenshots and .deb
+```
+
+The package is written to `dist/zero-launcher_<version>_arm64.deb`, using the
+same timestamped per-build version embedded in the binary. It follows the
+official CardputerZero package layout:
+
+- `/usr/share/APPLaunch/bin/zero-launcher` (0755, static arm64 ELF)
+- `/usr/share/APPLaunch/applications/zero-launcher.desktop` (Exec and Icon point at the installed files)
+- `/usr/share/APPLaunch/share/images/zero-launcher.png`
+- `/usr/share/doc/zero-launcher/{README.md,LICENSE,copyright}`
+
+No root systemd service or `/usr/local` files are installed; the launcher uses
+the fonts, sounds and images already supplied by CardputerZero APPLaunch. The
+store listing metadata lives in `app-builder.json` (title, summary, categories,
+permissions, 256×256 icon, six 320×170 screenshots, MIT license, author and
+repository). `packaging/check-package.py` checks the same metadata rules and
+inspects the `.deb` archive (paths, owner/mode, setuid bits, ELF architecture,
+desktop entry and payload). `dist/` is git-ignored; upload the `.deb` with
+`czdev publish` when publishing a release.
+
 ## Controls (summary)
 
 - Home: Left/Right browse carousel (holding a direction advances about once every 0.5 s); `OK` (Enter) opens; tap `Space` to open
-  the 3-item app edit menu (Open / Add or Remove from Carousel / Move Position).
+  the 5-item app menu (Open / Add or Remove from Carousel / Move Position / App
+  Details / Uninstall App).
   Hold `Space` for 1 second to enter wiggle Move Position mode directly:
   Left/Right reorder around the centred app, `OK` drops and saves, Esc cancels
   and restores the previous order. Down opens the full drawer; Tab (or Up

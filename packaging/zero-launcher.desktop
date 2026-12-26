@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=Zero Launcher
+Name[zh_CN]=Zero 启动器
+Comment=Fast native framebuffer launcher for Cardputer Zero
+Comment[zh_CN]=Cardputer Zero 原生高性能启动器
+Exec=/usr/share/APPLaunch/bin/zero-launcher
+Icon=share/images/zero-launcher.png
+Terminal=false
+Type=Application
+Categories=System;Utility;
+StartupNotify=false
+DesktopNames=zero-launcher

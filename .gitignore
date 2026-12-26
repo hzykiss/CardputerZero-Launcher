@@ -8,3 +8,6 @@ launcher/build/
 
 # Reference upstream source (separate checkout, not part of this project)
 official-launcher/
+
+# Packaging output
+dist/
