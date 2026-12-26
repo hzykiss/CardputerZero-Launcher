@@ -249,8 +249,32 @@ def check_deb(raw: dict, deb: Path) -> None:
         fail("desktop Terminal must be false")
     if entry.get("Icon") != f"share/images/{pkg}.png":
         fail(f"desktop Icon must be share/images/{pkg}.png, got {entry.get('Icon')!r}")
+    deploy_dir = "usr/share/APPLaunch/share/zero-launcher"
+    deploy_files = {
+        f"{deploy_dir}/zero-deploy.py": 0o755,
+        f"{deploy_dir}/zero-priv": 0o755,
+        f"{deploy_dir}/zero-launcher-switch": 0o755,
+        f"{deploy_dir}/zero-launcher-run": 0o755,
+        f"{deploy_dir}/zero-launcher.desktop": 0o644,
+        f"{deploy_dir}/zero-launcher.png": 0o644,
+        f"{deploy_dir}/bash_profile.snippet": 0o644,
+    }
+    for rel, mode in deploy_files.items():
+        if rel not in members or not members[rel][0].isfile():
+            fail(f"missing deployment payload: {rel}")
+        if members[rel][0].mode & 0o777 != mode:
+            fail(f"deployment payload mode mismatch: {rel} (want {mode:o})")
+    deploy_script = (members[f"{deploy_dir}/zero-deploy.py"][1] or b"").decode("utf-8")
+    if "--target-user" not in deploy_script or "getpwnam" not in deploy_script:
+        fail("deployment payload helper is incomplete")
+    guard = (members[f"{deploy_dir}/bash_profile.snippet"][1] or b"").decode("utf-8")
+    if "/usr/local/bin/zero-launcher-run" not in guard or "/dev/tty1" not in guard:
+        fail("deployment payload tty1 guard is incomplete")
+    deploy_desktop = (members[f"{deploy_dir}/zero-launcher.desktop"][1] or b"").decode("utf-8")
+    if "Exec=/usr/local/bin/zero-launcher-switch" not in deploy_desktop:
+        fail("deployment payload desktop does not switch to the installed launcher")
     bytes_size = sum(len(d or b"") for _m, d in members.values())
-    ok(f"deb structure, arm64 ELF, paths/owner/0755, desktop entry, {len(members)} entries, {bytes_size} bytes payload, version {version}")
+    ok(f"deb structure, arm64 ELF, paths/owner/0755, desktop entry, deployment payload, {len(members)} entries, {bytes_size} bytes payload, version {version}")
 
 
 def main() -> None:

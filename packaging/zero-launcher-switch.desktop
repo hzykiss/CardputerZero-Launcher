@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=Zero Launcher
+Name[zh_CN]=Zero 启动器
+Comment=Cardputer Zero replacement launcher
+Comment[zh_CN]=Cardputer Zero 替换启动器
+Exec=/usr/local/bin/zero-launcher-switch
+Icon=share/images/zero-launcher.png
+Terminal=false
+Type=Application
+Categories=System;Utility;
+StartupNotify=false
+DesktopNames=zero-launcher

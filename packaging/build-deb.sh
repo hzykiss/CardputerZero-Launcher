@@ -117,12 +117,24 @@ install -d -m 0755 \
     "$DATA/usr/share/APPLaunch/bin" \
     "$DATA/usr/share/APPLaunch/applications" \
     "$DATA/usr/share/APPLaunch/share/images" \
+    "$DATA/usr/share/APPLaunch/share/zero-launcher" \
     "$DATA/usr/share/doc/$PACKAGE_NAME"
 install -m 0755 "$BIN" "$DATA/usr/share/APPLaunch/bin/$BIN_NAME"
 install -m 0644 "$ROOT/packaging/zero-launcher.desktop" \
     "$DATA/usr/share/APPLaunch/applications/$PACKAGE_NAME.desktop"
 install -m 0644 "$ROOT/$ICON_REL" \
     "$DATA/usr/share/APPLaunch/share/images/$PACKAGE_NAME.png"
+# Self-contained payload for the optional store-edition full deployment.
+# The runtime helper copies these files into /usr/local/bin and
+# /etc/sudoers.d after the user supplies root/admin credentials.
+DEPLOY_DIR="$DATA/usr/share/APPLaunch/share/zero-launcher"
+install -m 0755 "$ROOT/launcher/device/zero-deploy.py" "$DEPLOY_DIR/zero-deploy.py"
+install -m 0755 "$ROOT/launcher/device/zero-priv" "$DEPLOY_DIR/zero-priv"
+install -m 0755 "$ROOT/launcher/device/zero-launcher-switch" "$DEPLOY_DIR/zero-launcher-switch"
+install -m 0755 "$ROOT/launcher/deploy/zero-launcher-run" "$DEPLOY_DIR/zero-launcher-run"
+install -m 0644 "$ROOT/packaging/zero-launcher-switch.desktop" "$DEPLOY_DIR/zero-launcher.desktop"
+install -m 0644 "$ROOT/packaging/icon.png" "$DEPLOY_DIR/zero-launcher.png"
+install -m 0644 "$ROOT/packaging/bash_profile.snippet" "$DEPLOY_DIR/bash_profile.snippet"
 install -m 0644 "$ROOT/README.md" "$DATA/usr/share/doc/$PACKAGE_NAME/README.md"
 install -m 0644 "$ROOT/LICENSE" "$DATA/usr/share/doc/$PACKAGE_NAME/LICENSE"
 install -m 0644 "$ROOT/LICENSE" "$DATA/usr/share/doc/$PACKAGE_NAME/copyright"

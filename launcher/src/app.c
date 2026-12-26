@@ -78,7 +78,7 @@ enum {
     IT_TIME_INFO, IT_NTP, IT_TIME_MANUAL, IT_TIME_TZ,
     IT_ADB, IT_ADB_GUIDE, IT_USER_INFO, IT_USER_RENAME, IT_USER_PASS,
     IT_DEVICE, IT_LANG, IT_STORAGE, IT_STORAGE_MGR, IT_DIAG, IT_ABOUT, IT_REBOOT, IT_SHUTDOWN,
-    IT_BRAND, IT_TAB_TOPBAR, IT_SWITCH_OFFICIAL
+    IT_BRAND, IT_TAB_TOPBAR, IT_SWITCH_OFFICIAL, IT_FULL_DEPLOY
 };
 
 enum { T_SLIDER, T_TOGGLE, T_CHOICE, T_TEXT, T_ACTION };
@@ -158,6 +158,7 @@ static const ItemDef items_sys[] = {
 static const ItemDef items_launcher[] = {
     { IT_BRAND, T_TEXT, "左上角名称", "Top-left Name" },
     { IT_TAB_TOPBAR, T_TOGGLE, "Tab 进入顶栏", "Tab Opens Top Bar" },
+    { IT_FULL_DEPLOY, T_ACTION, "完整部署到系统", "Full Deployment" },
     { IT_SWITCH_OFFICIAL, T_ACTION, "切换到官方桌面", "Official Desktop" },
 };
 
@@ -184,7 +185,7 @@ enum {
     PAGE_SSH, PAGE_IPINFO, PAGE_STORAGE, PAGE_SNAKE, PAGE_TANK
 };
 enum { INFO_BATTERY = 1, INFO_ETH, INFO_TIME, INFO_STORAGE, INFO_ABOUT, INFO_DEVICE, INFO_USER, INFO_ADB, INFO_APP, INFO_DIAG };
-enum { TXT_BT_ALIAS = 1, TXT_WIFI_PASS, TXT_HIDDEN_SSID, TXT_HIDDEN_PASS, TXT_BRAND, TXT_USER_NAME, TXT_USER_PASS, TXT_USER_PASS2 };
+enum { TXT_BT_ALIAS = 1, TXT_WIFI_PASS, TXT_HIDDEN_SSID, TXT_HIDDEN_PASS, TXT_BRAND, TXT_USER_NAME, TXT_USER_PASS, TXT_USER_PASS2, TXT_DEPLOY_USER, TXT_DEPLOY_PASS };
 enum { CA_REBOOT = 1, CA_SHUTDOWN, CA_TIME, CA_WIFI_FORGET, CA_BT_REMOVE, CA_APP_UNINSTALL, CA_STORAGE_LOGS, CA_STORAGE_CACHE, CA_USB_UNMOUNT, CA_USER_RENAME };
 
 typedef struct {
@@ -347,6 +348,7 @@ static char g_confirm_name[64];
 static char g_confirm_path[512];
 static char g_pending_new_user[40];
 static char g_pending_new_pass[128];
+static char g_pending_deploy_admin[40];
 static void open_info(int kind, long long now);
 static void open_confirm(int action);
 
@@ -2895,12 +2897,13 @@ static const char *brand_name(void) { return cfg_brand[0] ? cfg_brand : "ZERO"; 
 static int text_is_password_kind(int kind)
 {
     return kind == TXT_WIFI_PASS || kind == TXT_HIDDEN_PASS ||
-           kind == TXT_USER_PASS || kind == TXT_USER_PASS2;
+           kind == TXT_USER_PASS || kind == TXT_USER_PASS2 || kind == TXT_DEPLOY_PASS;
 }
 static int text_input_limit(void)
 {
     if (g_text_kind == TXT_BRAND) return BRAND_MAX_LEN;
-    if (g_text_kind == TXT_USER_NAME) return 32;
+    if (g_text_kind == TXT_USER_NAME || g_text_kind == TXT_DEPLOY_USER) return 32;
+    if (g_text_kind == TXT_DEPLOY_PASS) return 127;
     return 63;
 }
 static int valid_username(const char *s)
@@ -2923,6 +2926,7 @@ static void secure_zero(char *p, size_t n)
 static void open_text(int kind, const char *title, const char *label, const char *prefill, const char *hint, long long now)
 {
     if (kind != TXT_USER_PASS2) secure_zero(g_pending_new_pass, sizeof(g_pending_new_pass));
+    if (kind != TXT_DEPLOY_PASS) secure_zero(g_pending_deploy_admin, sizeof(g_pending_deploy_admin));
     g_text_kind = kind;
     snprintf(g_text_title, sizeof(g_text_title), "%s", title);
     snprintf(g_text_label, sizeof(g_text_label), "%s", label);
@@ -3862,6 +3866,12 @@ static void do_item_action(int id, const ItemDef *it, long long now)
     case IT_ABOUT: open_info(INFO_ABOUT, now); break;
     case IT_REBOOT: open_confirm(CA_REBOOT); break;
     case IT_SHUTDOWN: open_confirm(CA_SHUTDOWN); break;
+    case IT_FULL_DEPLOY:
+        open_text(TXT_DEPLOY_USER, L("完整部署到系统", "Full Deployment"),
+                  L("管理员用户名", "Admin username"), "root",
+                  L("输入 root 或当前登录用户名，随后输入对应密码授权部署",
+                    "Enter root or the current user name, then its password to authorize"), now);
+        break;
     case IT_SWITCH_OFFICIAL: {
         home_overlay_reset();
         g_busy = L("正在切换…", "Switching…");
@@ -4127,6 +4137,49 @@ static void text_apply(long long now)
             pop_page();
         } else {
             toast_set(now, "%s", msg[0] ? msg : L("密码修改失败", "Failed to change password"));
+        }
+    } else if (g_text_kind == TXT_DEPLOY_USER) {
+        if (!valid_username(g_text_buf)) {
+            toast_set(now, "%s", L("用户名需以小写字母开头，仅含 a-z 0-9 _ -，最长 32 位",
+                                   "Username needs a-z start, only a-z 0-9 _ -, max 32"));
+            return;
+        }
+        snprintf(g_pending_deploy_admin, sizeof(g_pending_deploy_admin), "%s", g_text_buf);
+        secure_zero(g_text_buf, sizeof(g_text_buf));
+        g_text_len = 0;
+        g_text_cursor = 0;
+        g_text_reveal = 0;
+        g_text_kind = TXT_DEPLOY_PASS;
+        snprintf(g_text_label, sizeof(g_text_label), "%s", L("Root 或当前用户密码", "Root or current user password"));
+        snprintf(g_text_hint, sizeof(g_text_hint), "%s",
+                 L("仅用于本次授权部署，不会保存密码", "Only used to authorize this deployment; not saved"));
+        g_text_blink = 1;
+        g_text_blink_t = now;
+    } else if (g_text_kind == TXT_DEPLOY_PASS) {
+        if (g_text_len < 1) {
+            toast_set(now, "%s", L("密码不能为空", "Password cannot be empty"));
+            return;
+        }
+        if (strchr(g_text_buf, '\n') || strchr(g_text_buf, '\r')) {
+            toast_set(now, "%s", L("密码不能包含换行", "Password cannot contain newline"));
+            return;
+        }
+        char msg[192] = "";
+        g_busy = L("正在完整部署到系统…", "Deploying system files…");
+        if (sys_present_cb) sys_present_cb();
+        int rc = sys_deploy_full(g_pending_deploy_admin, g_text_buf, msg, sizeof(msg));
+        g_busy = NULL;
+        secure_zero(g_text_buf, sizeof(g_text_buf));
+        g_text_len = 0;
+        g_text_cursor = 0;
+        if (rc == 0) {
+            secure_zero(g_pending_deploy_admin, sizeof(g_pending_deploy_admin));
+            toast_set(now, "%s", L("部署完成，正在切换到启动器…", "Deployment complete, switching launcher…"));
+            pop_page();
+        } else {
+            toast_set(now, "%s", msg[0] ? msg : L("完整部署失败", "Deployment failed"));
+            g_text_blink = 1;
+            g_text_blink_t = now;
         }
     }
 }
@@ -4722,7 +4775,8 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
         if (code == 1) {
             if (press == 1) {
                 secure_zero(g_pending_new_pass, sizeof(g_pending_new_pass));
-                if (g_text_kind == TXT_USER_PASS || g_text_kind == TXT_USER_PASS2)
+                secure_zero(g_pending_deploy_admin, sizeof(g_pending_deploy_admin));
+                if (g_text_kind == TXT_USER_PASS || g_text_kind == TXT_USER_PASS2 || g_text_kind == TXT_DEPLOY_PASS)
                     secure_zero(g_text_buf, sizeof(g_text_buf));
                 audio_play(SND_BACK);
                 pop_page();
@@ -6161,6 +6215,7 @@ static const char *item_top_title(const ItemDef *it)
     case IT_BRAND: return L("左上角名称", "Top-left Name");
     case IT_TAB_TOPBAR: return L("Tab 顶栏", "Tab Topbar");
     case IT_SWITCH_OFFICIAL: return L("官方桌面", "Official Desktop");
+    case IT_FULL_DEPLOY: return L("完整部署", "Full Deployment");
     case IT_DARKTIME: return L("自动熄屏", "Screen Off");
     case IT_LOCKDELAY: return L("自动锁屏", "Auto Lock");
     case IT_KEYSOUND: return L("按键音效", "Key Sounds");
@@ -7388,6 +7443,22 @@ int app_sim_screen(const char *name)
         Page p = {0}; p.kind = PAGE_ITEMS; p.cat = CAT_USER; p.sel = 1; push_page(&p);
         snprintf(g_pending_new_user, sizeof(g_pending_new_user), "newuser");
         open_confirm(CA_USER_RENAME);
+        return 1;
+    }
+    if (!strcmp(name, "deploy")) {
+        Page p = {0}; p.kind = PAGE_ITEMS; p.cat = CAT_LAUNCHER; p.sel = 2; push_page(&p);
+        open_text(TXT_DEPLOY_USER, L("完整部署到系统", "Full Deployment"),
+                  L("管理员用户名", "Admin username"), "root",
+                  L("输入 root 或当前登录用户名，随后输入对应密码授权部署",
+                    "Enter root or the current user name, then its password to authorize"), now);
+        return 1;
+    }
+    if (!strcmp(name, "deploypass")) {
+        Page p = {0}; p.kind = PAGE_ITEMS; p.cat = CAT_LAUNCHER; p.sel = 2; push_page(&p);
+        snprintf(g_pending_deploy_admin, sizeof(g_pending_deploy_admin), "root");
+        open_text(TXT_DEPLOY_PASS, L("完整部署到系统", "Full Deployment"),
+                  L("Root 或当前用户密码", "Root or current user password"), "",
+                  L("仅用于本次授权部署，不会保存密码", "Only used to authorize this deployment; not saved"), now);
         return 1;
     }
     if (!strcmp(name, "adb")) { open_info(INFO_ADB, now); return 1; }

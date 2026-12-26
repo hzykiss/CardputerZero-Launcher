@@ -1953,3 +1953,53 @@ int sys_user_set_password(const char *password, char *msg, size_t msg_n)
     helper_message(out, msg, msg_n, "Password change failed");
     return ec > 0 ? ec : -1;
 }
+
+int sys_deploy_full(const char *admin_user, const char *password, char *msg, size_t msg_n)
+{
+    if (msg && msg_n) msg[0] = 0;
+    if (!admin_user || !*admin_user || strlen(admin_user) > 32) {
+        if (msg && msg_n) snprintf(msg, msg_n, "Invalid administrator username");
+        return -1;
+    }
+    if (!password || !*password) {
+        if (msg && msg_n) snprintf(msg, msg_n, "Password cannot be empty");
+        return -1;
+    }
+    size_t plen = strlen(password);
+    if (plen > 127 || strchr(password, '\n') || strchr(password, '\r')) {
+        if (msg && msg_n) snprintf(msg, msg_n, "Invalid password");
+        return -1;
+    }
+    if (g_sim) return 0;
+    char input[160];
+    snprintf(input, sizeof(input), "%s\n", password);
+    char out[1024] = "";
+    int ec = -1;
+    char *args[] = {
+        "/usr/bin/python3",
+        "/usr/share/APPLaunch/share/zero-launcher/zero-deploy.py",
+        "--user", (char *)admin_user, "--switch", NULL
+    };
+    int r = run_cmd_input_timeout(args, input, out, sizeof(out), &ec, 30000);
+    wipe_secret(input, sizeof(input));
+    if (r < 0) {
+        if (msg && msg_n) snprintf(msg, msg_n, "Cannot start deployment helper");
+        return -1;
+    }
+    if (ec == 0) return 0;
+    if (ec == 124) {
+        if (msg && msg_n) snprintf(msg, msg_n, "Deployment timed out");
+        return 124;
+    }
+    const char *mark = strstr(out, "ZERO_DEPLOY_ERR:");
+    if (mark) {
+        mark += strlen("ZERO_DEPLOY_ERR:");
+        while (*mark == ' ' || *mark == '\t') mark++;
+        size_t n = 0;
+        while (mark[n] && mark[n] != '\n' && mark[n] != '\r' && n + 1 < msg_n) n++;
+        if (msg && msg_n) { memcpy(msg, mark, n); msg[n] = 0; }
+        if (n > 0) return ec > 0 ? ec : -1;
+    }
+    helper_message(out, msg, msg_n, "Deployment failed");
+    return ec > 0 ? ec : -1;
+}

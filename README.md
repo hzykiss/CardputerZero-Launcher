@@ -98,15 +98,19 @@ official CardputerZero package layout:
 - `/usr/share/APPLaunch/bin/zero-launcher` (0755, static arm64 ELF)
 - `/usr/share/APPLaunch/applications/zero-launcher.desktop` (Exec and Icon point at the installed files)
 - `/usr/share/APPLaunch/share/images/zero-launcher.png`
+- `/usr/share/APPLaunch/share/zero-launcher/` — payload used by the optional
+  in-app Full Deployment (privileged helper, switch/run supervisors, desktop
+  entry, icon and tty1 guard snippet)
 - `/usr/share/doc/zero-launcher/{README.md,LICENSE,copyright}`
 
-No root systemd service or `/usr/local` files are installed; the launcher uses
-the fonts, sounds and images already supplied by CardputerZero APPLaunch. The
-store listing metadata lives in `app-builder.json` (title, summary, categories,
-permissions, 256×256 icon, six 320×170 screenshots, MIT license, author and
-repository). `packaging/check-package.py` checks the same metadata rules and
-inspects the `.deb` archive (paths, owner/mode, setuid bits, ELF architecture,
-desktop entry and payload). `dist/` is git-ignored; upload the `.deb` with
+No root systemd service or `/usr/local` files are installed by the `.deb`
+itself; the launcher uses the fonts, sounds and images already supplied by
+CardputerZero APPLaunch. The store listing metadata lives in `app-builder.json`
+(title, summary, categories, permissions, 256×256 icon, six 320×170
+screenshots, MIT license, author and repository).
+`packaging/check-package.py` checks the same metadata rules and inspects the
+`.deb` archive (paths, owner/mode, setuid bits, ELF architecture, desktop entry
+and deployment payload). `dist/` is git-ignored; upload the `.deb` with
 `czdev publish` when publishing a release.
 
 ## Controls (summary)
@@ -220,6 +224,18 @@ desktop entry and payload). `dist/` is git-ignored; upload the `.deb` with
 - Build version: `make version` prints the auto-generated build stamp
   (`YYYY.MM.DD.HHMMSS.r<git-count>` with `-dirty`/`+sha`); the version shown in
   About/Diagnostics changes on every build and is not fixed at 1.0.
+- Settings → Launcher → Full Deployment: available from the AppStore package.
+  Asks for `root` (default) or the current login user name, then its password
+  (entered through the masked password page and kept only in memory for this
+  attempt). It uses `su` for `root` or `sudo -S` for the current user and runs
+  the packaged `/usr/share/APPLaunch/share/zero-launcher/zero-deploy.py`
+  helper, which performs the same full device deployment as the manual project
+  flow: installs `/usr/local/bin/{zero-launcher,zero-priv,zero-launcher-switch,zero-launcher-run}`,
+  `/etc/sudoers.d/zero-launcher` (validated with `visudo`), the tty1 guard in
+  `~/.zprofile`/`~/.bash_profile`, and the official-desktop entry and icon;
+  stops `fb_load.service`; then schedules `systemctl restart getty@tty1`.
+  Passwords are never saved or written to logs. Wrong credentials or helper
+  errors are reported in a toast.
 - Settings → Launcher → Top-left Name: changes the ZERO label in the top bar
   and lock screen (up to 12 bytes, saved as `brand=`).
 - Settings → Launcher → Official Desktop: switches back to the official
@@ -265,6 +281,16 @@ ssh user@device 'sudo install -m644 /tmp/zero-launcher.png /usr/share/APPLaunch/
 Device logs are written to `/tmp/zero-launcher.log`. The official `fb_load`
 service must not be running (`sudo systemctl stop fb_load.service`), otherwise
 it holds the display while waiting for the official APPLaunch binary.
+
+When installed from the CardputerZero AppStore `.deb`, the same full deployment
+can be done on-device without SSH: open **Settings → Launcher → Full
+Deployment**, enter `root` or the current user name and its password. The
+packaged helper (`/usr/share/APPLaunch/share/zero-launcher/zero-deploy.py`)
+installs exactly the files shown above, writes the sudoers rule and tty1 shell
+guards, installs the official-desktop launcher entry/icon, stops `fb_load`, and
+restarts `getty@tty1`; the password is passed only through stdin for `su`/`sudo`
+authentication and is not stored or logged. See
+[docs/USAGE-CN.md](docs/USAGE-CN.md#应用内完整部署商店版) for details.
 
 ## CLI terminal, zsh and Powerlevel10k
 
