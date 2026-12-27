@@ -172,6 +172,7 @@
 - 锁屏但尚未熄屏时，未设置锁屏密码的情况下连续按 3 次 OK（Enter）解锁，界面用 3 个圆点显示进度（按下一次一个空心圆变实心）；按其它按键会重置进度、播放 blocked 音效并让三个空心圆短暂左右振动。设置锁屏密码后改为输入密码再按 OK 解锁。
 - 已熄屏时第一次按下任意键（包括 OK）都只点亮锁屏并恢复亮度，不会直接解锁；点亮后再按默认连续三次 OK 或输入密码解锁。
 
+- 低功耗：进入锁屏后所有 CPU 调频策略切换到 `powersave`（最低频档）；熄屏后额外挂起音频引擎并停止 5 秒/1 秒周期重绘与状态刷新，锁屏期间只剩按键事件（亮屏锁屏时每分钟更新一次时钟）。按键点亮屏幕时恢复亮度/音频，解锁后恢复进入低功耗前的调频策略与音频引擎。
 ### 锁屏密码
 
 - 设置 → 屏幕 → “锁屏密码”：输入新密码并再次确认后开启；开启状态下再次进入设置，第一栏留空并按 OK 可关闭密码。两次输入不一致会提示并清空重输。
@@ -406,6 +407,6 @@ ZERO_LAUNCHER_CFG=/tmp/conf ./build/launcher-host --screen bar_edit /tmp/bar_edi
    - `systemctl is-active fb_load.service` 应为 `inactive`，`cat /sys/class/graphics/fb0/blank` 应为 `0`。
    - 可通过 `/tmp/devshot.sh` 抓取 `/dev/fb0` 并转换 PNG 验证界面。
 
-`/usr/local/bin/zero-priv` 支持：Wi-Fi 射频开关、蓝牙电源开关、NTP/手动时间设置与时区、日志清理（clean-logs）、应用卸载（app-remove）、USB 安全卸载（umount-usb）、display-prepare（停止 fb_load、恢复 fb0 显示）、用户改名（user-rename / __user-rename-worker，由 systemd-run 后台执行并支持回滚）、修改密码（user-passwd，密码经 stdin 交给 chpasswd）、reboot/poweroff、ADB 状态与开关。设备上通过 `/etc/sudoers.d/zero-launcher` 允许 `hzy` 免密调用该 helper。
+`/usr/local/bin/zero-priv` 支持：Wi-Fi 射频开关、蓝牙电源开关、NTP/手动时间设置与时区、日志清理（clean-logs）、锁屏/熄屏低功耗调频切换（power-save on/off）、应用卸载（app-remove）、USB 安全卸载（umount-usb）、display-prepare（停止 fb_load、恢复 fb0 显示）、用户改名（user-rename / __user-rename-worker，由 systemd-run 后台执行并支持回滚）、修改密码（user-passwd，密码经 stdin 交给 chpasswd）、reboot/poweroff、ADB 状态与开关。设备上通过 `/etc/sudoers.d/zero-launcher` 允许 `hzy` 免密调用该 helper。
 
 注意：不要在测试时用 `pkill -f` 匹配包含当前 SSH 命令行的模式，以免误杀远程会话；优先按精确 PID 终止。

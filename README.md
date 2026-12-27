@@ -170,6 +170,12 @@ entry and every deployment payload file). `dist/` is git-ignored; upload the
   dots show progress (hollow → filled). Any wrong key resets the count and
   makes the three hollow dots shake briefly. The lock screen also stays
   wakeable during the screen-off delay.
+- Low power while locked/off: locking switches all CPU frequency policies
+  to `powersave` (lowest OPP), stops the audio engine when the display turns
+  off, suspends the 5 s idle redraw and status polling, and wakes only for
+  key input or the minute clock update while the lock screen is lit. Any
+  key that wakes the screen temporarily restores the display/audio, and
+  unlocking restores the governors and audio engine that were active before.
 - Lock password: Settings → Screen → Lock Password enables password unlock
   (`lock_pass_hash`). Enter a new password and confirm it; leave the first
   field empty and press OK to disable. While locked, the input state uses the

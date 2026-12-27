@@ -72,6 +72,7 @@ typedef struct {
     int started;
     atomic_int enabled;
     atomic_int ready;
+    atomic_int suspended;
 } AudioState;
 
 static AudioState A = {
@@ -87,6 +88,7 @@ static AudioState A = {
     .cond = PTHREAD_COND_INITIALIZER,
     .enabled = 1,
     .ready = 0,
+    .suspended = 0,
 };
 
 static void setup_voices(int i)
@@ -238,25 +240,67 @@ static void *audio_worker(void *arg)
      * the launcher, so retry opening an output stream rather than giving up. */
     int waited = 0;
     while (!atomic_load(&A.quit)) {
+        if (atomic_load(&A.suspended)) {
+            pthread_mutex_lock(&A.lock);
+            while (!A.quit && atomic_load(&A.suspended)) pthread_cond_wait(&A.cond, &A.lock);
+            int quit = A.quit;
+            pthread_mutex_unlock(&A.lock);
+            if (quit) return NULL;
+            continue;
+        }
         if (open_engine()) break;
         if (waited == 0) fprintf(stderr, "[audio] waiting for PulseAudio/PipeWire ...\n");
         waited = 1;
         usleep(500000);
     }
     if (atomic_load(&A.quit)) return NULL;
-    fprintf(stderr, "[audio] pulse output ready\n");
+    if (atomic_load(&A.suspended)) {
+        close_engine();
+    } else {
+        fprintf(stderr, "[audio] pulse output ready\n");
 
-    /* Let the freshly opened PulseAudio stream settle before short key cues. */
-    usleep(300000);
-    atomic_store(&A.ready, 1);
+        /* Let the freshly opened PulseAudio stream settle before short key cues. */
+        usleep(300000);
+        if (!atomic_load(&A.quit) && !atomic_load(&A.suspended))
+            atomic_store(&A.ready, 1);
+    }
 
     for (;;) {
+        /* Screen off: release the PulseAudio stream completely so PipeWire and
+         * its idle clients stop waking up.  The launcher stays silent until
+         * the panel is woken again. */
+        if (atomic_load(&A.suspended)) {
+            atomic_store(&A.ready, 0);
+            close_engine();
+            pthread_mutex_lock(&A.lock);
+            while (!A.quit && atomic_load(&A.suspended))
+                pthread_cond_wait(&A.cond, &A.lock);
+            int quit = A.quit;
+            pthread_mutex_unlock(&A.lock);
+            if (quit) break;
+            while (!atomic_load(&A.quit) && !atomic_load(&A.suspended)) {
+                if (open_engine()) {
+                    usleep(200000);
+                    if (!atomic_load(&A.quit) && !atomic_load(&A.suspended))
+                        atomic_store(&A.ready, 1);
+                    break;
+                }
+                usleep(300000);
+            }
+            continue;
+        }
         int id = -1;
         pthread_mutex_lock(&A.lock);
-        while (!A.quit && A.qhead == A.qtail) pthread_cond_wait(&A.cond, &A.lock);
+        while (!A.quit && A.qhead == A.qtail && !atomic_load(&A.suspended))
+            pthread_cond_wait(&A.cond, &A.lock);
         if (A.quit) {
             pthread_mutex_unlock(&A.lock);
             break;
+        }
+        if (atomic_load(&A.suspended)) {
+            A.qhead = A.qtail;
+            pthread_mutex_unlock(&A.lock);
+            continue;
         }
         id = A.queue[A.qhead];
         A.qhead = (A.qhead + 1) % AUDIO_QUEUE;
@@ -281,6 +325,7 @@ void audio_init(const char *asset_root)
     A.quit = 0;
     atomic_store(&A.enabled, 1);
     atomic_store(&A.ready, 0);
+    atomic_store(&A.suspended, 0);
 #if defined(__GLIBC__)
     /* Keep decoded PCM in the single main malloc arena instead of leaving
      * a per-thread 64 MB arena reservation behind. */
@@ -307,10 +352,22 @@ void audio_set_enabled(int enabled)
     }
 }
 
+void audio_set_suspended(int suspended)
+{
+    if (!A.started) return;
+    int s = suspended ? 1 : 0;
+    atomic_store(&A.suspended, s);
+    if (s) atomic_store(&A.ready, 0);
+    pthread_mutex_lock(&A.lock);
+    if (s) A.qhead = A.qtail;
+    pthread_cond_broadcast(&A.cond);
+    pthread_mutex_unlock(&A.lock);
+}
+
 void audio_play(int id)
 {
     if (!A.started || id < 0 || id >= SND_COUNT) return;
-    if (!atomic_load(&A.enabled)) return;
+    if (!atomic_load(&A.enabled) || atomic_load(&A.suspended)) return;
     if (id != SND_STARTUP && !atomic_load(&A.ready)) return;
     pthread_mutex_lock(&A.lock);
     if (!A.quit) {
@@ -333,6 +390,8 @@ void audio_shutdown(void)
     pthread_mutex_unlock(&A.lock);
     pthread_join(A.thread, NULL);
     A.started = 0;
+    atomic_store(&A.ready, 0);
+    atomic_store(&A.suspended, 0);
     close_engine();
     for (int i = 0; i < SND_COUNT; i++) {
         if (A.owns[i]) free(A.pcm[i]);

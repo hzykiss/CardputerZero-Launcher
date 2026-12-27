@@ -298,10 +298,18 @@ static int device_main(void)
     long long last_render = 0;
     int need_render = 1;
     int first_frame = 1;
+    int last_power_save = -1;
+    int last_audio_suspend = -1;
     while (!g_quit) {
         long long now = sys_now_ms();
         if (app_tick(now)) need_render = 1;
-        if (need_render || now - last_render >= 5000) {
+        int screen_off = app_screen_off_active();
+        int power_save = app_power_save_active();
+        /* While the screen is dark there is nothing to compose; while locked
+         * on the lit lock screen only dirty updates (minute/shake/typing) are
+         * drawn.  This removes the old 5 s forced redraws and lets the CPU
+         * drop to its lowest state between key presses. */
+        if (!screen_off && (need_render || (!power_save && now - last_render >= 5000))) {
             app_render(now);
             fb_flush(&fb);
             if (first_frame) {
@@ -310,6 +318,16 @@ static int device_main(void)
             }
             last_render = now;
             need_render = 0;
+        } else if (screen_off) {
+            need_render = 0;
+        }
+        if (screen_off != last_audio_suspend) {
+            last_audio_suspend = screen_off;
+            audio_set_suspended(screen_off);
+        }
+        if (power_save != last_power_save) {
+            last_power_save = power_save;
+            sys_power_save(power_save);
         }
         int timeout = app_poll_ms(now);
         fd_set rfds;

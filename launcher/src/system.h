@@ -210,6 +210,9 @@ int  sys_storage_list(char lines[][96], int max);
 int  sys_usb_list(char lines[][96], int max);
 int  sys_storage_cleanup(int mode); /* 0 logs, 1 caches, 2 both */
 int  sys_usb_unmount_all(void);
+/* Low-power helper: on = force powersave cpufreq governor while locked/off,
+ * off = restore the governors saved when entering low-power mode. */
+int  sys_power_save(int enable);
 
 /* screenshot / diagnostics / app management */
 int  sys_diag_export(char *path, size_t pn, const char *extra);

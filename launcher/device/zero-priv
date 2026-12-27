@@ -16,6 +16,7 @@ USER_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 PENDING_FILE = "/run/zero-user-rename.json"
 LOG_FILE = "/var/log/zero-user-rename.log"
 BACKUP_ROOT = "/var/lib/zero-launcher"
+POWER_SAVE_STATE = "/run/zero-priv-power-save"
 
 
 def run(*args):
@@ -574,6 +575,94 @@ def cmd_user_passwd():
     return 0
 
 
+def cmd_power_save(mode):
+    """Lowest-power cpufreq mode while locked/screen-off.
+
+    The first call records every policy's current governor in a root-only
+    /run file and switches capable policies to "powersave" (lowest OPP).
+    "off" restores exactly those saved governors and removes the state file.
+    """
+    if mode == "on":
+        if os.path.exists(POWER_SAVE_STATE):
+            return 0
+        entries = []
+        for d in sorted(glob.glob("/sys/devices/system/cpu/cpufreq/policy*")):
+            try:
+                with open(os.path.join(d, "scaling_governor")) as f:
+                    cur = f.read().strip()
+                with open(os.path.join(d, "scaling_available_governors")) as f:
+                    avail = f.read().split()
+            except Exception:
+                continue
+            if "powersave" not in avail or not cur:
+                continue
+            entries.append((d, cur))
+        if not entries:
+            return fail("No cpufreq policy supports powersave")
+        tmp = POWER_SAVE_STATE + ".tmp"
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as f:
+                for d, cur in entries:
+                    f.write("%s\t%s\n" % (d, cur))
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, POWER_SAVE_STATE)
+            os.chmod(POWER_SAVE_STATE, 0o600)
+        except Exception as e:
+            try:
+                os.unlink(tmp)
+            except Exception:
+                pass
+            return fail("Cannot save cpufreq state: %s" % e)
+        changed = []
+        for d, cur in entries:
+            try:
+                with open(os.path.join(d, "scaling_governor"), "w") as f:
+                    f.write("powersave\n")
+                changed.append((d, cur))
+            except Exception as e:
+                for rd, orig in changed:
+                    try:
+                        with open(os.path.join(rd, "scaling_governor"), "w") as f:
+                            f.write(orig + "\n")
+                    except Exception:
+                        pass
+                try:
+                    os.unlink(POWER_SAVE_STATE)
+                except Exception:
+                    pass
+                return fail("Cannot set powersave governor: %s" % e)
+        return 0
+    if mode == "off":
+        if not os.path.exists(POWER_SAVE_STATE):
+            return 0
+        entries = []
+        try:
+            with open(POWER_SAVE_STATE) as f:
+                for line in f:
+                    parts = line.rstrip("\n").split("\t")
+                    if len(parts) == 2 and parts[0] and parts[1]:
+                        entries.append((parts[0], parts[1]))
+        except Exception as e:
+            return fail("Cannot read cpufreq state: %s" % e)
+        failed = 0
+        for d, orig in entries:
+            try:
+                with open(os.path.join(d, "scaling_governor"), "w") as f:
+                    f.write(orig + "\n")
+            except Exception:
+                failed += 1
+        if failed:
+            return fail("Cannot restore %d cpufreq governor(s)" % failed)
+        try:
+            os.unlink(POWER_SAVE_STATE)
+        except Exception:
+            pass
+        return 0
+    return 2
+
+
 def main():
     if len(sys.argv) < 2:
         return 2
@@ -634,6 +723,8 @@ def main():
             return 0
         except Exception:
             return 1
+    if cmd == "power-save" and len(sys.argv) == 3 and sys.argv[2] in ("on", "off"):
+        return cmd_power_save(sys.argv[2])
     if cmd == "clean-logs" and len(sys.argv) == 2:
         return 0 if run("/usr/bin/journalctl", "--vacuum-size=2M") == 0 else 1
     if cmd == "umount-usb" and len(sys.argv) == 2:

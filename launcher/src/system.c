@@ -2047,6 +2047,13 @@ int sys_app_uninstall(const char *desktop_file)
     return priv_ok(args);
 }
 
+int sys_power_save(int enable)
+{
+    if (g_sim) return 0;
+    char *args[] = { "power-save", enable ? "on" : "off", NULL };
+    return priv_ok(args);
+}
+
 int sys_ssh_known_hosts_clear(void)
 {
     if (g_sim) return 0;

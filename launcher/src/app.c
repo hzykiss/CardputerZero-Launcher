@@ -5633,9 +5633,20 @@ static int longpress_ring_active(long long *t0, int *dur)
     return 0;
 }
 
+int app_power_save_active(void)
+{
+    return g_locked || g_screen_off;
+}
+
+int app_screen_off_active(void)
+{
+    return g_screen_off;
+}
+
 int app_tick(long long now)
 {
     int dirty = 0;
+    if (g_locked && g_screen_off) return 0;
     if (g_move_mode) dirty = 1;
     if (g_drawer_open && !g_app_menu_open && drawer_marquee_active()) dirty = 1;
     if (g_car_anim) {
@@ -5706,13 +5717,15 @@ int app_tick(long long now)
                 dirty = 1;
             }
         }
-        struct tm tm;
-        sys_localtime(&tm);
-        char clk[16];
-        snprintf(clk, sizeof(clk), "%02d:%02d", tm.tm_hour, tm.tm_min);
-        if (strcmp(clk, g_last_clk_str) != 0) {
-            snprintf(g_last_clk_str, sizeof(g_last_clk_str), "%s", clk);
-            dirty = 1;
+        if (!g_screen_off) {
+            struct tm tm;
+            sys_localtime(&tm);
+            char clk[16];
+            snprintf(clk, sizeof(clk), "%02d:%02d", tm.tm_hour, tm.tm_min);
+            if (strcmp(clk, g_last_clk_str) != 0) {
+                snprintf(g_last_clk_str, sizeof(g_last_clk_str), "%s", clk);
+                dirty = 1;
+            }
         }
         return dirty;
     }
@@ -5883,6 +5896,7 @@ int app_tick(long long now)
 
 int app_poll_ms(long long now)
 {
+    if (g_locked && g_screen_off) return 600000; /* screen off: no periodic work */
     if (g_car_anim) return 16;
     long long next = 1000;
     if (g_help_open) next = 200;
@@ -5947,19 +5961,31 @@ int app_poll_ms(long long now)
         if (rem < next) next = rem;
     }
     if (g_locked) {
+        long long best = 60000; /* lock clock refresh (minute boundary) */
+        struct tm tm;
+        sys_localtime(&tm);
+        long long minute_rem = (long long)(60 - tm.tm_sec) * 1000;
+        if (minute_rem < 16) minute_rem = 16;
+        if (minute_rem < best) best = minute_rem;
         if (g_lock_shake_t0 > 0) {
             long long rem = g_lock_shake_t0 + LOCK_SHAKE_MS - now;
-            if (rem > 0) return rem < 16 ? 16 : (int)rem;
+            if (rem < 16) rem = 16;
+            if (rem < best) best = rem;
+        }
+        if (g_lock_pass_wrong) {
+            long long rem = g_lock_pass_wrong_t0 + 1800 - now;
+            if (rem < 16) rem = 16;
+            if (rem < best) best = rem;
         }
         if (!g_screen_off) {
             int delay = cfg_screen_off_delay_seconds();
             if (delay >= 0) {
                 long long rem = g_lock_t0 + (long long)delay * 1000 - now;
                 if (rem < 16) rem = 16;
-                return (int)rem;
+                if (rem < best) best = rem;
             }
         }
-        return 500;
+        return (int)best;
     }
     if (g_lock_hold_active) {
         long long rem = g_lock_hold_t0 + LOCK_HOLD_MS - now;

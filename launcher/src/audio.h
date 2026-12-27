@@ -18,6 +18,7 @@ enum {
 void audio_init(const char *asset_root);
 void audio_shutdown(void);
 void audio_set_enabled(int enabled);
+void audio_set_suspended(int suspended);
 void audio_play(int id);
 
 #endif
