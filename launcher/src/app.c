@@ -70,7 +70,7 @@ enum { CAT_SCREEN = 0, CAT_SOUND, CAT_WIFI, CAT_ETH, CAT_BT, CAT_KB, CAT_EXT, CA
 enum { AK_EXT = 0, AK_CLI = 1, AK_PY = 2, AK_SSH = 3, AK_IP = 4, AK_SNAKE = 5, AK_TANK = 6 };
 
 enum {
-    IT_BRIGHT = 1, IT_LOCKTIME, IT_SCREENOFF, IT_FONT, IT_THEME, IT_ICONSTYLE, IT_UISCALE, IT_VOLUME, IT_KEYSOUND,
+    IT_BRIGHT = 1, IT_LOCKTIME, IT_SCREENOFF, IT_LOCKPASS, IT_FONT, IT_THEME, IT_ICONSTYLE, IT_UISCALE, IT_VOLUME, IT_KEYSOUND,
     IT_WIFI_EN, IT_WIFI_NETS, IT_WIFI_HIDDEN,
     IT_ETH_EN, IT_ETH_INFO,
     IT_BT_POWER, IT_BT_ALIAS, IT_BT_DISC, IT_BT_NAMED, IT_BT_PAIRED, IT_BT_SCAN,
@@ -94,6 +94,7 @@ static const ItemDef items_screen[] = {
     { IT_BRIGHT,   T_SLIDER, "亮度",     "Brightness"     },
     { IT_LOCKTIME, T_CHOICE, "自动锁屏", "Auto Lock"       },
     { IT_SCREENOFF,T_CHOICE, "自动熄屏", "Screen Off"      },
+    { IT_LOCKPASS, T_TEXT,   "锁屏密码", "Lock Password"   },
     { IT_FONT,     T_CHOICE, "字体",     "Font"            },
     { IT_THEME,    T_CHOICE, "主题",     "Theme"           },
     { IT_ICONSTYLE,T_CHOICE, "图标风格", "Icon Style"      },
@@ -185,7 +186,7 @@ enum {
     PAGE_SSH, PAGE_IPINFO, PAGE_STORAGE, PAGE_SNAKE, PAGE_TANK
 };
 enum { INFO_BATTERY = 1, INFO_ETH, INFO_TIME, INFO_STORAGE, INFO_ABOUT, INFO_DEVICE, INFO_USER, INFO_ADB, INFO_APP, INFO_DIAG };
-enum { TXT_BT_ALIAS = 1, TXT_WIFI_PASS, TXT_HIDDEN_SSID, TXT_HIDDEN_PASS, TXT_BRAND, TXT_USER_NAME, TXT_USER_PASS, TXT_USER_PASS2, TXT_LOCK_KEY };
+enum { TXT_BT_ALIAS = 1, TXT_WIFI_PASS, TXT_HIDDEN_SSID, TXT_HIDDEN_PASS, TXT_BRAND, TXT_USER_NAME, TXT_USER_PASS, TXT_USER_PASS2, TXT_LOCK_KEY, TXT_LOCK_PASS, TXT_LOCK_PASS2 };
 enum { CA_REBOOT = 1, CA_SHUTDOWN, CA_TIME, CA_WIFI_FORGET, CA_BT_REMOVE, CA_APP_UNINSTALL, CA_STORAGE_LOGS, CA_STORAGE_CACHE, CA_USB_UNMOUNT, CA_USER_RENAME };
 
 typedef struct {
@@ -214,6 +215,12 @@ static int g_lock_hold_code = 0;
 static int g_lock_hold_bypass = 0;
 static long long g_lock_hold_t0 = 0;
 #define LOCK_HOLD_MS 800
+/* Lock-screen password entry (cleared whenever the screen turns off/unlocks). */
+static char g_lock_pass_input[64];
+static int g_lock_pass_len = 0;
+static int g_lock_pass_wrong = 0;
+static long long g_lock_pass_wrong_t0 = 0;
+#define LOCK_PASS_MAX 63
 static const char *g_busy = NULL;
 static char g_toast[128];
 static long long g_toast_until = 0;
@@ -355,6 +362,7 @@ static char g_confirm_name[64];
 static char g_confirm_path[512];
 static char g_pending_new_user[40];
 static char g_pending_new_pass[128];
+static char g_pending_lock_pass[128];
 static void open_info(int kind, long long now);
 static void open_confirm(int action);
 
@@ -2935,7 +2943,8 @@ static const char *brand_name(void) { return cfg_brand[0] ? cfg_brand : "ZERO"; 
 static int text_is_password_kind(int kind)
 {
     return kind == TXT_WIFI_PASS || kind == TXT_HIDDEN_PASS ||
-           kind == TXT_USER_PASS || kind == TXT_USER_PASS2;
+           kind == TXT_USER_PASS || kind == TXT_USER_PASS2 ||
+           kind == TXT_LOCK_PASS || kind == TXT_LOCK_PASS2;
 }
 static int text_input_limit(void)
 {
@@ -2963,6 +2972,7 @@ static void secure_zero(char *p, size_t n)
 static void open_text(int kind, const char *title, const char *label, const char *prefill, const char *hint, long long now)
 {
     if (kind != TXT_USER_PASS2) secure_zero(g_pending_new_pass, sizeof(g_pending_new_pass));
+    if (kind != TXT_LOCK_PASS2) secure_zero(g_pending_lock_pass, sizeof(g_pending_lock_pass));
     g_text_kind = kind;
     snprintf(g_text_title, sizeof(g_text_title), "%s", title);
     snprintf(g_text_label, sizeof(g_text_label), "%s", label);
@@ -3953,6 +3963,13 @@ static void item_enter(Page *p, long long now)
                       L("当前按键", "Current key"),
                       lock_key_name(cfg_lock_key, kb, sizeof(kb)),
                       L("按任意键绑定（Esc 也可）", "Press any key to bind (Esc allowed)"), now);
+        } else if (it->id == IT_LOCKPASS) {
+            int on = cfg_lock_pass_enabled();
+            open_text(TXT_LOCK_PASS,
+                      on ? L("修改锁屏密码", "Change Lock Password") : L("设置锁屏密码", "Set Lock Password"),
+                      L("锁屏密码", "Lock password"), "",
+                      on ? L("输入新密码并确认；留空保存可关闭", "Enter and confirm new password; empty disables")
+                         : L("输入密码并确认（1-63 位）", "Enter and confirm a password (1-63 chars)"), now);
         }
         break;
     case T_ACTION: do_item_action(it->id, it, now); break;
@@ -4174,7 +4191,48 @@ static void text_apply(long long now)
         } else {
             toast_set(now, "%s", msg[0] ? msg : L("密码修改失败", "Failed to change password"));
         }
-
+    } else if (g_text_kind == TXT_LOCK_PASS) {
+        if (g_text_len == 0) {
+            int had = cfg_lock_pass_enabled();
+            cfg_lock_pass_hash[0] = 0;
+            if (had) cfg_save();
+            secure_zero(g_pending_lock_pass, sizeof(g_pending_lock_pass));
+            secure_zero(g_text_buf, sizeof(g_text_buf));
+            g_text_len = 0; g_text_cursor = 0; g_text_reveal = 0;
+            toast_set(now, "%s", had ? L("锁屏密码已关闭", "Lock password disabled") : L("未设置锁屏密码", "No lock password set"));
+            pop_page();
+            return;
+        }
+        snprintf(g_pending_lock_pass, sizeof(g_pending_lock_pass), "%.*s", text_input_limit(), g_text_buf);
+        secure_zero(g_text_buf, sizeof(g_text_buf));
+        g_text_len = 0;
+        g_text_cursor = 0;
+        g_text_reveal = 0;
+        g_text_kind = TXT_LOCK_PASS2;
+        snprintf(g_text_label, sizeof(g_text_label), "%s", L("确认锁屏密码", "Confirm lock password"));
+        snprintf(g_text_hint, sizeof(g_text_hint), "%s",
+                 L("再次输入锁屏密码，两次一致后按 OK", "Re-enter the lock password, then press OK"));
+        g_text_blink = 1;
+        g_text_blink_t = now;
+    } else if (g_text_kind == TXT_LOCK_PASS2) {
+        if (strcmp(g_text_buf, g_pending_lock_pass) != 0) {
+            toast_set(now, "%s", L("两次密码不一致，请重新输入", "Passwords do not match; try again"));
+            secure_zero(g_text_buf, sizeof(g_text_buf));
+            g_text_len = 0;
+            g_text_cursor = 0;
+            g_text_blink = 1;
+            g_text_blink_t = now;
+            return;
+        }
+        cfg_lock_pass_set(g_pending_lock_pass);
+        cfg_save();
+        secure_zero(g_pending_lock_pass, sizeof(g_pending_lock_pass));
+        secure_zero(g_text_buf, sizeof(g_text_buf));
+        g_text_len = 0; g_text_cursor = 0; g_text_reveal = 0;
+        g_lock_pass_len = 0;
+        g_lock_pass_wrong = 0;
+        toast_set(now, "%s", L("锁屏密码已开启", "Lock password enabled"));
+        pop_page();
     }
 }
 
@@ -4262,6 +4320,9 @@ static void enter_screen_off(long long now)
     g_screen_off = 1;
     g_screen_off_t0 = now;
     g_lock_awake = 0;
+    secure_zero(g_lock_pass_input, sizeof(g_lock_pass_input));
+    g_lock_pass_len = 0;
+    g_lock_pass_wrong = 0;
     g_held_key = 0;
     g_held_count = 0;
     g_car_hold_dir = 0;
@@ -4296,6 +4357,9 @@ static void enter_lock(long long now)
     g_lock_awake = 1; /* lock screen appears immediately; screen-off follows */
     g_lock_t0 = now;
     g_last_activity = now;
+    secure_zero(g_lock_pass_input, sizeof(g_lock_pass_input));
+    g_lock_pass_len = 0;
+    g_lock_pass_wrong = 0;
     audio_play(SND_LOCK);
 }
 
@@ -4306,6 +4370,7 @@ static void wake_lock(long long now)
     g_lock_awake = 1;
     g_last_activity = now;
     g_lock_t0 = now; /* restart post-lock screen-off delay */
+    g_lock_pass_wrong = 0;
     sys_brightness_set(g_s.bright > 0 ? g_s.bright : 80);
 }
 
@@ -4317,6 +4382,9 @@ static void unlock_now(long long now)
     g_screen_off = 0;
     g_screen_off_t0 = 0;
     g_last_activity = now;
+    secure_zero(g_lock_pass_input, sizeof(g_lock_pass_input));
+    g_lock_pass_len = 0;
+    g_lock_pass_wrong = 0;
     audio_play(SND_UNLOCK);
 }
 
@@ -4669,18 +4737,68 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
         g_lock_hold_t0 = 0;
     }
     if (g_locked) {
-        if (press != 1) return 1;
+        if (press != 1 && press != 2) return 1;
         if (g_screen_off || !g_lock_awake) {
+            if (press != 1) return 1;
             wake_lock(now);
-            if (code == 28 || code == 96) { unlock_now(now); }
-            else audio_play(SND_SELECT);
+            if ((code == 28 || code == 96) && !cfg_lock_pass_enabled()) {
+                unlock_now(now);
+            } else {
+                audio_play(SND_SELECT);
+            }
+            return 1;
+        }
+        g_lock_t0 = now; /* any key while awake restarts the post-lock screen-off timer */
+        g_last_activity = now;
+        if (!cfg_lock_pass_enabled()) {
+            if (code == 28 || code == 96) unlock_now(now);
+            else audio_play(SND_BLOCKED);
             return 1;
         }
         if (code == 28 || code == 96) {
-            unlock_now(now);
+            if (g_lock_pass_len > 0 && cfg_lock_pass_verify(g_lock_pass_input)) {
+                unlock_now(now);
+            } else if (g_lock_pass_len > 0) {
+                secure_zero(g_lock_pass_input, sizeof(g_lock_pass_input));
+                g_lock_pass_len = 0;
+                g_lock_pass_wrong = 1;
+                g_lock_pass_wrong_t0 = now;
+                audio_play(SND_BLOCKED);
+            } else {
+                audio_play(SND_BLOCKED);
+            }
             return 1;
         }
-        audio_play(SND_BLOCKED);
+        if (press == 2 && code != 14 && code != 111) return 1;
+        if (ctrl) {
+            if (press == 1 && code == 22) { /* Ctrl+U: clear entered password */
+                secure_zero(g_lock_pass_input, sizeof(g_lock_pass_input));
+                g_lock_pass_len = 0;
+                g_lock_pass_wrong = 0;
+                audio_play(SND_SELECT);
+            }
+            return 1;
+        }
+        if (code == 14 || code == 111) {
+            if (code == 111) {
+                secure_zero(g_lock_pass_input, sizeof(g_lock_pass_input));
+                g_lock_pass_len = 0;
+            } else if (g_lock_pass_len > 0) {
+                g_lock_pass_input[--g_lock_pass_len] = 0;
+            }
+            g_lock_pass_wrong = 0;
+            return 1;
+        }
+        if (press == 1 && !alt) {
+            char ch = char_for_key(code, shift, caps);
+            if (ch >= 32 && ch < 127) {
+                if (g_lock_pass_len < LOCK_PASS_MAX) {
+                    g_lock_pass_input[g_lock_pass_len++] = ch;
+                    g_lock_pass_input[g_lock_pass_len] = 0;
+                }
+                g_lock_pass_wrong = 0;
+            }
+        }
         return 1;
     }
     g_last_activity = now;
@@ -4826,6 +4944,9 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
             if (press == 1) {
                 secure_zero(g_pending_new_pass, sizeof(g_pending_new_pass));
                 if (g_text_kind == TXT_USER_PASS || g_text_kind == TXT_USER_PASS2)
+                    secure_zero(g_text_buf, sizeof(g_text_buf));
+                secure_zero(g_pending_lock_pass, sizeof(g_pending_lock_pass));
+                if (g_text_kind == TXT_LOCK_PASS || g_text_kind == TXT_LOCK_PASS2)
                     secure_zero(g_text_buf, sizeof(g_text_buf));
                 audio_play(SND_BACK);
                 pop_page();
@@ -5542,6 +5663,10 @@ int app_tick(long long now)
         dirty = 1;
     }
     if (g_locked) {
+        if (g_lock_pass_wrong && now - g_lock_pass_wrong_t0 >= 1800) {
+            g_lock_pass_wrong = 0;
+            dirty = 1;
+        }
         if (!g_screen_off) {
             int delay = cfg_screen_off_delay_seconds();
             if (delay >= 0 && now - g_lock_t0 >= (long long)delay * 1000) {
@@ -6266,6 +6391,8 @@ static void item_display_value(int cat, const ItemDef *it, char *out, size_t n)
         else if (it->id == IT_LOCKKEY) {
             char kb[24];
             snprintf(out, n, "%s", lock_key_name(cfg_lock_key, kb, sizeof(kb)));
+        } else if (it->id == IT_LOCKPASS) {
+            snprintf(out, n, "%s", cfg_lock_pass_enabled() ? L("已开启", "Enabled") : L("未设置", "Off"));
         }
         break;
     default: break;
@@ -6294,6 +6421,7 @@ static const char *item_top_title(const ItemDef *it)
     case IT_BRAND: return L("左上角名称", "Top-left Name");
     case IT_TAB_TOPBAR: return L("Tab 顶栏", "Tab Topbar");
     case IT_LOCKKEY: return L("长按锁屏键", "Hold-to-lock Key");
+    case IT_LOCKPASS: return L("锁屏密码", "Lock Password");
     case IT_SWITCH_OFFICIAL: return L("官方桌面", "Official Desktop");
     case IT_LOCKTIME: return L("自动锁屏", "Auto Lock");
     case IT_SCREENOFF: return L("自动熄屏", "Screen Off");
@@ -6839,9 +6967,28 @@ static void render_lock(long long now)
     }
     draw_text_cy(160, 93.0f, date, UI_FS, C_DIM, 255, 1);
     if (g_lock_awake) {
-        draw_text_cy(160, 130.0f, L("按 OK 解锁", "Press OK to unlock"), UI_FS, C_ACCENT, 255, 1);
+        if (cfg_lock_pass_enabled()) {
+            draw_text_cy(160, 111.0f,
+                         g_lock_pass_wrong ? L("密码错误，请重试", "Wrong password, try again")
+                                           : L("输入密码后按 OK 解锁", "Enter password, then OK"),
+                         UI_FS, g_lock_pass_wrong ? C_RED : C_DIM, 255, 1);
+            gfx_rrect(72, 121, 176, 26, 8, RGB565(14, 25, 42), 255);
+            gfx_rrect_stroke(72.5f, 121.5f, 175.0f, 25.0f, 7.5f, 1.2f,
+                             g_lock_pass_wrong ? C_RED : C_HL_EDGE, 235);
+            if (g_lock_pass_len > 0) {
+                int stars = g_lock_pass_len > 32 ? 32 : g_lock_pass_len;
+                char masked[49];
+                memset(masked, '*', (size_t)stars);
+                masked[stars] = 0;
+                draw_text_cy(160, 134.0f, masked, UI_FS, C_TEXT, 255, 1);
+            } else {
+                draw_text_cy(160, 134.0f, "|", UI_FS, C_ACCENT, 255, 1);
+            }
+        } else {
+            draw_text_cy(160, 130.0f, L("按 OK 解锁", "Press OK to unlock"), UI_FS, C_ACCENT, 255, 1);
+        }
     }
-    draw_text_cy(160, 155.0f, brand_name(), UI_FS, C_YELLOW, 180, 1);
+    draw_text_cy(160, 157.0f, brand_name(), UI_FS, C_YELLOW, 180, 1);
 }
 
 /* ---- embedded terminal ---- */
@@ -7334,6 +7481,9 @@ void app_init(void)
     g_lock_hold_active = 0;
     g_lock_hold_code = 0;
     g_lock_hold_t0 = 0;
+    secure_zero(g_lock_pass_input, sizeof(g_lock_pass_input));
+    g_lock_pass_len = 0;
+    g_lock_pass_wrong = 0;
     g_sp = 1;
     memset(&g_st[0], 0, sizeof(g_st[0]));
     g_st[0].kind = PAGE_HOME;
@@ -7371,6 +7521,10 @@ int app_sim_screen(const char *name)
     g_lock_hold_active = 0;
     g_lock_hold_code = 0;
     g_lock_hold_t0 = 0;
+    secure_zero(g_lock_pass_input, sizeof(g_lock_pass_input));
+    g_lock_pass_len = 0;
+    g_lock_pass_wrong = 0;
+    g_lock_pass_wrong_t0 = 0;
     home_overlay_reset();
     g_busy = NULL;
     g_toast_until = 0;
@@ -7440,7 +7594,21 @@ int app_sim_screen(const char *name)
     if (!strcmp(name, "quick_power")) { g_bar_focus = QS_POWER; quick_open_panel(QS_POWER, now); g_quick_anim = 1.0f; return 1; }
     if (!strcmp(name, "quick_clock")) { g_bar_focus = QS_CLOCK; quick_open_panel(QS_CLOCK, now); g_quick_anim = 1.0f; return 1; }
     if (!strcmp(name, "menu")) { g_app_menu_open = 1; g_app_menu_app = 0; g_app_menu_sel = 0; return 1; }
-    if (!strcmp(name, "lock")) { g_locked = 1; g_lock_awake = 1; return 1; }
+    if (!strcmp(name, "lock")) { g_locked = 1; g_lock_awake = 1; g_lock_t0 = now + 600000; return 1; }
+    if (!strcmp(name, "lockpass")) {
+        cfg_lock_pass_set("1234");
+        g_locked = 1; g_lock_awake = 1; g_lock_t0 = now + 600000; /* keep lit for screenshots */
+        snprintf(g_lock_pass_input, sizeof(g_lock_pass_input), "12");
+        g_lock_pass_len = 2;
+        return 1;
+    }
+    if (!strcmp(name, "lockpassedit")) {
+        Page c = {0}; c.kind = PAGE_CATS; c.sel = 0; push_page(&c);
+        Page p = {0}; p.kind = PAGE_ITEMS; p.cat = 0; p.sel = 3; push_page(&p);
+        open_text(TXT_LOCK_PASS, L("设置锁屏密码", "Set Lock Password"), L("锁屏密码", "Lock password"), "",
+                  L("输入密码并确认（1-63 位）", "Enter and confirm a password (1-63 chars)"), now);
+        return 1;
+    }
     if (!strcmp(name, "cats")) { Page p = {0}; p.kind = PAGE_CATS; p.sel = 0; push_page(&p); return 1; }
     if (!strcmp(name, "cats_sys")) { Page p = {0}; p.kind = PAGE_CATS; p.sel = CAT_SYS; p.top = CAT_SYS - UI_ROWS + 1; push_page(&p); return 1; }
     if (!strcmp(name, "screen")) { Page p = {0}; p.kind = PAGE_ITEMS; p.cat = 0; p.sel = 0; push_page(&p); return 1; }
@@ -7561,8 +7729,8 @@ int app_sim_screen(const char *name)
     }
     if (!strcmp(name, "font")) {
         Page c = {0}; c.kind = PAGE_CATS; c.sel = 0; push_page(&c);
-        Page p = {0}; p.kind = PAGE_ITEMS; p.cat = 0; p.sel = 2; push_page(&p);
-        Page q = {0}; q.kind = PAGE_CHOICE; q.cat = 0; q.item_idx = 2; q.sel = cfg_font; push_page(&q);
+        Page p = {0}; p.kind = PAGE_ITEMS; p.cat = 0; p.sel = 4; push_page(&p);
+        Page q = {0}; q.kind = PAGE_CHOICE; q.cat = 0; q.item_idx = 4; q.sel = cfg_font; push_page(&q);
         return 1;
     }
     if (name[0] == 'F' && name[1] >= '0' && name[1] <= '9') {

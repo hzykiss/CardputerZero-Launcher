@@ -126,7 +126,8 @@
 
 ### 版本号
 
-- `make version` 打印当前构建版本；每次构建自动生成 `YYYY.MM.DD.HHMMSS.r<提交数>`（工作树有改动时附 `-dirty`，干净时附 `+<短SHA>`），不再固定为 1.0。关于页、诊断导出与 `--version` 显示同一版本。需要固定版本时可在命令行覆盖 `APP_VERSION=...`。
+- 版本号采用语义版本格式（例如 `0.1.0`），保存在仓库根目录的 `VERSION`。每次打包构建会自动把修订号加一（`0.1.0` → `0.1.1` → `0.1.2`…），并同步写入 `VERSION` 与 `app-builder.json`，所以每次发布的显示名称都是「名称 + 版本号」（如 `Zero Launcher Switcher 0.1.0`）。
+- `make version`、关于页、诊断导出与 `--version` 显示同一版本。需要固定或重打当前版本时可用 `./packaging/build-deb.sh --no-bump`，或 `--version X.Y.Z` 指定版本。
 
 ### 启动优化与日志
 
@@ -170,6 +171,12 @@
 - 空闲达到自动锁屏时间后先进入锁屏（锁屏画面点亮显示）；再经过自动熄屏延时才关闭背光。旧配置中的 `dark_time` / `lock_delay` 会自动迁移到新的 `lock_time` / `screen_off_delay` 语义。
 - 锁屏但尚未熄屏时，OK（Enter）解锁；其它按键不解锁并播放 blocked 音效。已熄屏时按任意键先唤醒锁屏并恢复亮度，再按 OK（Enter）解锁；空格和其它按键不会解锁。锁屏文案统一使用 OK 作为确认键提示。
 
+### 锁屏密码
+
+- 设置 → 屏幕 → “锁屏密码”：输入新密码并再次确认后开启；开启状态下再次进入设置，第一栏留空并按 OK 可关闭密码。两次输入不一致会提示并清空重输。
+- 开启后锁屏界面显示密码输入框：直接键入（界面以 `*` 掩码显示），Backspace 删除，Ctrl+U 清空，按 OK（Enter）提交；密码正确解锁，错误时提示“密码错误，请重试”并清空输入。熄屏时按任意键先点亮锁屏，再输入密码解锁。
+- `~/.config/zero-launcher/conf` 只保存 `lock_pass_hash`（前缀 + 密码的 SHA-256 十六进制摘要），不保存明文密码；留空或删除该键即关闭锁屏密码。
+
 ### 首页长按锁屏键
 
 - 在干净未锁屏的首页（没有抽屉/快捷面板/菜单/帮助等浮层），长按指定的“锁屏键”约 0.8 秒立即锁屏；长按时屏幕显示倒计时圆环。短按仍执行该键原本的功能。
@@ -196,6 +203,7 @@ scale=120
 lock_time=0
 screen_off_delay=0
 lock_key=1
+lock_pass_hash=
 external_kb=0
 eth=0
 sound=1
@@ -219,6 +227,7 @@ ssh_user=pi
 | `lock_time` | 0..6 | 自动锁屏空闲超时索引：0 从不，1..6 为 10 秒/30 秒/1/2/3/5 分钟 |
 | `screen_off_delay` | 0..7 | 锁定后自动熄屏延时：0 立即，1..6 为 10 秒/30 秒/1/2/3/5 分钟，7 从不熄屏 |
 | `lock_key` | evdev code | 首页长按 0.8 秒触发锁屏的按键，默认 `1`（Esc） |
+| `lock_pass_hash` | 64 位十六进制 SHA-256 | 锁屏密码的摘要；为空表示未设置（锁屏直接按 OK 解锁），设置后必须输入正确密码再按 OK |
 | `external_kb` | 0/1 | 外接键盘开关 |
 | `eth` | 0/1 | 以太网开关 |
 | `sound` | 0/1 | 官方按键音效开关 |
@@ -329,7 +338,7 @@ make package   # 等价于 ./packaging/build-deb.sh
 make check     # 构建并自检元数据、图标、截图与 .deb
 ```
 
-商店发布的是独立应用 **零启动器切换 / Zero Launcher Switcher**（`package_name=zero-launcher-switcher`），不是完整版启动器本身。产物在 `dist/zero-launcher-switcher_<版本>_arm64.deb`，版本与二进制内嵌的每次构建时间戳版本一致。包内容遵循官方开发规范：
+商店发布的是独立应用 **零启动器切换 / Zero Launcher Switcher**（`package_name=zero-launcher-switcher`），不是完整版启动器本身。产物在 `dist/zero-launcher-switcher_<版本>_arm64.deb`，版本与二进制内嵌的语义版本一致（每次打包自动递增修订号）。包内容遵循官方开发规范：
 
 - `/usr/share/APPLaunch/bin/zero-launcher-switcher`（0755，静态 aarch64 ELF，切换/部署工具本体）
 - `/usr/share/APPLaunch/applications/zero-launcher-switcher.desktop`（商店应用入口，`Exec=/usr/share/APPLaunch/bin/zero-launcher-switcher`，`Icon=share/images/zero-launcher-switcher.png`）

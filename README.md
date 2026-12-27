@@ -66,12 +66,14 @@ make shots      # render launcher simulator screenshots to build/shots
 make switch-shots  # render switcher screenshots to build/switch-shots
 ```
 
-Each build embeds a timestamped version such as
-`2026.12.26.002407.r30-dirty` (timestamp + git commit count, with `-dirty`
-when the tree has changes or `+<short-sha>` when clean), so it changes on
-every rebuild and is not fixed at 1.0. About, diagnostics export and
-`./build/launcher-host --version` show the same string. Override with
-`APP_VERSION=...` if a fixed value is needed.
+The version is a semantic version stored in `VERSION` (for example
+`0.1.0`). Every package build automatically increments the patch number
+(`0.1.0` → `0.1.1` → `0.1.2` ...), writes it back to `VERSION` and
+`app-builder.json`, and embeds it in the binaries, so each release is shown
+as name + version (for example **Zero Launcher Switcher 0.1.0**). About,
+diagnostics export and `./build/launcher-host --version` show the same
+string. Use `--no-bump` to rebuild the current version or `--version X.Y.Z`
+to set an explicit version.
 
 Host simulator usage:
 
@@ -96,7 +98,7 @@ CardputerZero AppStore publishes **Zero Launcher Switcher** (`package_name`
 `zero-launcher-switcher`): the store app is a small framebuffer launcher
 switching/deployment tool, separate from the full launcher. The package is
 written to `dist/zero-launcher-switcher_<version>_arm64.deb`, using the same
-timestamped per-build version embedded in the binary, and follows the official
+semantic release version embedded in the binary, and follows the official
 CardputerZero package layout:
 
 - `/usr/share/APPLaunch/bin/zero-launcher-switcher` (0755, static arm64 ELF)
@@ -166,6 +168,13 @@ entry and every deployment payload file). `dist/` is git-ignored; upload the
   screen is off wakes it, but only `OK` (Enter) unlocks; Space and other keys
   play the blocked sound. The lock screen also stays wakeable during the
   screen-off delay.
+- Lock password: Settings → Screen → Lock Password enables password unlock
+  (`lock_pass_hash`). Enter a new password and confirm it; leave the first
+  field empty and press OK to disable. While locked, the entered password is
+  shown masked (`*`) and only `OK` (Enter) submits it; Backspace edits and
+  Ctrl+U clears it. A wrong password shows a brief error and clears the input.
+  Only a salted-style SHA-256 hash (fixed prefix + password) is stored in the
+  config, never the plaintext password.
 - Hold-to-lock key: on the clean unlocked home screen, hold the configured key
   for 0.8 s to lock immediately (default `Esc`). A short press still performs
   its normal action. Change it in Settings → Launcher → Hold-to-lock Key: press
@@ -237,9 +246,10 @@ entry and every deployment payload file). `dist/` is git-ignored; upload the
   sudoers, autologin, NetworkManager keyfiles and home paths, and rolls back
   on any failed step before rebooting. The account's numeric UID/GID and file
   ownership are preserved.
-- Build version: `make version` prints the auto-generated build stamp
-  (`YYYY.MM.DD.HHMMSS.r<git-count>` with `-dirty`/`+sha`); the version shown in
-  About/Diagnostics changes on every build and is not fixed at 1.0.
+- Build version: `make version` prints the semantic version from `VERSION`
+  (for example `0.1.0`); each package build automatically bumps the patch
+  number and updates `VERSION` and `app-builder.json`. About, Diagnostics and
+  `--version` show the same version.
 - Store app **Zero Launcher Switcher**: installed separately from the
   CardputerZero AppStore (`zero-launcher-switcher`). It is a normal-user
   framebuffer app shown in official APPLaunch. Enter the administrator name
@@ -359,6 +369,7 @@ scale=120         # UI scale 100-300: 1% per tap, 5% while held (default 120%)
 lock_time=0       # idle before locking: 0 never, 1..6 = 10/30/60/120/180/300s
 screen_off_delay=0 # after lock: 0 immediate, 1..6 same delays, 7 = never
 lock_key=1        # evdev key code for home long-press lock (default 1 = Esc)
+lock_pass_hash=   # SHA-256 hash of lock password; empty = password unlock disabled
 external_kb=0
 eth=0
 sound=1           # official key sound effects

@@ -62,6 +62,8 @@ def check_metadata() -> dict:
         fail(f"invalid package_name: {pkg}")
     if not re.fullmatch(r"[a-z0-9][a-z0-9.+-]*", raw["bin_name"]):
         fail("invalid bin_name")
+    if not re.fullmatch(r"\d+\.\d+\.\d+", str(raw["version"])):
+        fail(f"app-builder.json version must be semantic X.Y.Z, got {raw['version']!r}")
     store = raw["store"]
     missing = REQUIRED_STORE - set(store)
     if missing:
@@ -151,10 +153,6 @@ def parse_control(text: str) -> dict[str, str]:
 
 def check_deb(raw: dict, deb: Path) -> None:
     pkg = raw["package_name"]
-    if deb.name != f"{pkg}_{raw['version']}_arm64.deb":
-        # The real package version is the timestamped per-build version, not
-        # the short app-builder.json base version.
-        pass
     ar = read_ar(deb)
     for required in ("debian-binary", "control.tar.xz", "data.tar.xz"):
         if required not in ar:
@@ -178,8 +176,10 @@ def check_deb(raw: dict, deb: Path) -> None:
     if ctrl.get("Architecture") != "arm64":
         fail("control Architecture must be arm64")
     version = ctrl.get("Version", "")
-    if not re.fullmatch(r"(?:[0-9]+:)?[0-9][A-Za-z0-9.+:~-]*(?:-[A-Za-z0-9.+~]+)?", version):
-        fail(f"invalid Version: {version}")
+    if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+        fail(f"invalid semantic Version: {version}")
+    if version != raw["version"]:
+        fail(f"control Version {version!r} differs from app-builder.json version {raw['version']!r}")
     if deb.name != f"{pkg}_{version}_arm64.deb":
         fail(f"deb filename {deb.name!r} does not match Package/Version/Architecture")
     for field in ("Maintainer", "Description", "Installed-Size", "Homepage"):

@@ -109,6 +109,7 @@ extern int cfg_scale;      /* UI scale percent 100..300 */
 extern int cfg_lock_time; /* index 0..6: idle timeout before locking */
 extern int cfg_screen_off_delay; /* index 0..7: screen-off delay after lock */
 extern int cfg_lock_key; /* evdev keycode for long-press lock on home */
+extern char cfg_lock_pass_hash[65]; /* SHA-256 hex; empty = lock password disabled */
 extern int cfg_external_kb;
 extern int cfg_eth_on;
 extern int cfg_sound;     /* key sound effects on/off, default 1 */
@@ -130,6 +131,9 @@ void cfg_load(void);
 void cfg_save(void);
 int  cfg_lock_seconds(void); /* 0 = never */
 int  cfg_screen_off_delay_seconds(void); /* -1 = never, 0 = immediate */
+int  cfg_lock_pass_enabled(void);
+void cfg_lock_pass_set(const char *password);
+int  cfg_lock_pass_verify(const char *password);
 
 /* screen */
 int  sys_brightness_get(void);

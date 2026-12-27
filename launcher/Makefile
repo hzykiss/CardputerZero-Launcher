@@ -9,18 +9,8 @@ SRC     := src/gfx.c src/system.c src/app.c src/main.c src/lunar.c src/audio.c s
 HDRS    := src/app.h src/gfx.h src/system.h src/lunar.h src/audio.h src/term.h
 SWITCH_SRC  := src/gfx.c src/system.c src/switcher.c
 SWITCH_HDRS := src/gfx.h src/system.h
-GIT_COUNT := $(shell git rev-list --count HEAD 2>/dev/null)
-ifeq ($(strip $(GIT_COUNT)),)
-GIT_COUNT := 0
-endif
-GIT_SHA := $(shell git rev-parse --short=8 HEAD 2>/dev/null)
-GIT_DIRTY := $(shell test -n "$$(git status --porcelain 2>/dev/null)" && echo 1)
-BUILD_STAMP := $(shell date -u +%Y.%m.%d.%H%M%S)
-ifeq ($(strip $(GIT_DIRTY)),1)
-APP_VERSION ?= $(BUILD_STAMP).r$(GIT_COUNT)-dirty
-else
-APP_VERSION ?= $(BUILD_STAMP).r$(GIT_COUNT)+$(if $(strip $(GIT_SHA)),$(GIT_SHA),nogit)
-endif
+ROOT_DIR := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
+APP_VERSION ?= $(shell cat "$(ROOT_DIR)/VERSION" 2>/dev/null || echo 0.1.0)
 
 CFLAGS  ?= -O2 -std=gnu11 -Wall -Wextra -Wno-unused-parameter
 CFLAGS  += -ffunction-sections -fdata-sections -Isrc -Ithird_party -DZERO_VERSION='"$(APP_VERSION)"'
@@ -30,7 +20,7 @@ HOST_BIN := build/launcher-host
 DEV_BIN  := build/zero-launcher
 SWITCH_HOST_BIN := build/zero-launcher-switcher-host
 SWITCH_DEV_BIN  := build/zero-launcher-switcher
-SHOTS    := home lock cats cats_sys screen darktime sound wifi wifilist wifipass bt btlist btscan ext battery datetime timeinfo timeset system storage about device lang font confirm text ethinfo speaker drawer drawer2 bar bar_wifi bar_power bar_clock quick_bright quick_vol quick_wifi quick_bt quick_batt quick_power quick_clock menu dev user userinfo adb confirmtime launcher launcher_off bar_settings bar_edit bar_custom bar_nozero cli python move lp ssh ipinfo snake tank nerd help osd wifi_off wifisaved userrename userpass userconfirm lockkey
+SHOTS    := home lock cats cats_sys screen darktime sound wifi wifilist wifipass bt btlist btscan ext battery datetime timeinfo timeset system storage about device lang font confirm text ethinfo speaker drawer drawer2 bar bar_wifi bar_power bar_clock quick_bright quick_vol quick_wifi quick_bt quick_batt quick_power quick_clock menu dev user userinfo adb confirmtime launcher launcher_off bar_settings bar_edit bar_custom bar_nozero cli python move lp ssh ipinfo snake tank nerd help osd wifi_off wifisaved userrename userpass userconfirm lockkey lockpass lockpassedit
 
 .PHONY: all host device clean shots switch-shots font-check version
 
