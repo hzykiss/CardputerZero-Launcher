@@ -164,10 +164,11 @@ entry and every deployment payload file). `dist/` is git-ignored; upload the
   idle timeout before locking; never or 10/30/60/120/180/300 s) and Screen Off
   (`screen_off_delay`: delay AFTER locking before blanking the backlight;
   immediate, 10/30/60/120/180/300 s, or never). Once locked, the lock screen is
-  shown immediately; at the delay the backlight turns off. Any key while the
-  screen is off wakes it, but only `OK` (Enter) unlocks; Space and other keys
-  play the blocked sound. The lock screen also stays wakeable during the
-  screen-off delay.
+  shown immediately; at the delay the backlight turns off. The first key
+  pressed while the screen is off only wakes the display (even if it is `OK`).
+  With no lock password set, press `OK` three times in a row to unlock; three
+  dots show progress (hollow → filled), and any other key resets the count.
+  The lock screen also stays wakeable during the screen-off delay.
 - Lock password: Settings → Screen → Lock Password enables password unlock
   (`lock_pass_hash`). Enter a new password and confirm it; leave the first
   field empty and press OK to disable. While locked, the entered password is
@@ -369,7 +370,7 @@ scale=120         # UI scale 100-300: 1% per tap, 5% while held (default 120%)
 lock_time=0       # idle before locking: 0 never, 1..6 = 10/30/60/120/180/300s
 screen_off_delay=0 # after lock: 0 immediate, 1..6 same delays, 7 = never
 lock_key=1        # evdev key code for home long-press lock (default 1 = Esc)
-lock_pass_hash=   # SHA-256 hash of lock password; empty = password unlock disabled
+lock_pass_hash=   # SHA-256 hash of lock password; empty = 3x OK unlock
 external_kb=0
 eth=0
 sound=1           # official key sound effects

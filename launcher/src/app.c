@@ -221,6 +221,8 @@ static int g_lock_pass_len = 0;
 static int g_lock_pass_wrong = 0;
 static long long g_lock_pass_wrong_t0 = 0;
 #define LOCK_PASS_MAX 63
+/* Default (no-password) OK-press progress on the lock screen. */
+static int g_lock_ok_count = 0;
 static const char *g_busy = NULL;
 static char g_toast[128];
 static long long g_toast_until = 0;
@@ -4323,6 +4325,7 @@ static void enter_screen_off(long long now)
     secure_zero(g_lock_pass_input, sizeof(g_lock_pass_input));
     g_lock_pass_len = 0;
     g_lock_pass_wrong = 0;
+    g_lock_ok_count = 0;
     g_held_key = 0;
     g_held_count = 0;
     g_car_hold_dir = 0;
@@ -4337,6 +4340,7 @@ static void wake_screen_off(long long now)
     g_screen_off_t0 = 0;
     g_lock_awake = 1;
     g_last_activity = now;
+    g_lock_ok_count = 0;
     if (g_locked) g_lock_t0 = now; /* restart post-lock screen-off delay */
     sys_brightness_set(g_s.bright > 0 ? g_s.bright : 80);
 }
@@ -4360,6 +4364,7 @@ static void enter_lock(long long now)
     secure_zero(g_lock_pass_input, sizeof(g_lock_pass_input));
     g_lock_pass_len = 0;
     g_lock_pass_wrong = 0;
+    g_lock_ok_count = 0;
     audio_play(SND_LOCK);
 }
 
@@ -4371,6 +4376,7 @@ static void wake_lock(long long now)
     g_last_activity = now;
     g_lock_t0 = now; /* restart post-lock screen-off delay */
     g_lock_pass_wrong = 0;
+    g_lock_ok_count = 0;
     sys_brightness_set(g_s.bright > 0 ? g_s.bright : 80);
 }
 
@@ -4385,6 +4391,7 @@ static void unlock_now(long long now)
     secure_zero(g_lock_pass_input, sizeof(g_lock_pass_input));
     g_lock_pass_len = 0;
     g_lock_pass_wrong = 0;
+    g_lock_ok_count = 0;
     audio_play(SND_UNLOCK);
 }
 
@@ -4740,19 +4747,25 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
         if (press != 1 && press != 2) return 1;
         if (g_screen_off || !g_lock_awake) {
             if (press != 1) return 1;
+            /* Waking the panel only lights the lock screen, even if the key is OK. */
             wake_lock(now);
-            if ((code == 28 || code == 96) && !cfg_lock_pass_enabled()) {
-                unlock_now(now);
-            } else {
-                audio_play(SND_SELECT);
-            }
+            audio_play(SND_SELECT);
             return 1;
         }
         g_lock_t0 = now; /* any key while awake restarts the post-lock screen-off timer */
         g_last_activity = now;
         if (!cfg_lock_pass_enabled()) {
-            if (code == 28 || code == 96) unlock_now(now);
-            else audio_play(SND_BLOCKED);
+            if (press == 1 && (code == 28 || code == 96)) {
+                g_lock_ok_count++;
+                if (g_lock_ok_count >= 3) {
+                    unlock_now(now);
+                } else {
+                    audio_play(SND_SELECT);
+                }
+            } else {
+                if (press == 1) g_lock_ok_count = 0;
+                audio_play(SND_BLOCKED);
+            }
             return 1;
         }
         if (code == 28 || code == 96) {
@@ -6985,7 +6998,16 @@ static void render_lock(long long now)
                 draw_text_cy(160, 134.0f, "|", UI_FS, C_ACCENT, 255, 1);
             }
         } else {
-            draw_text_cy(160, 130.0f, L("按 OK 解锁", "Press OK to unlock"), UI_FS, C_ACCENT, 255, 1);
+            draw_text_cy(160, 111.0f, L("连续按 3 次 OK 解锁", "Press OK 3 times to unlock"),
+                         UI_FS, C_DIM, 255, 1);
+            for (int i = 0; i < 3; i++) {
+                float cx = 160.0f + (float)(i - 1) * 18.0f;
+                if (i < g_lock_ok_count) {
+                    gfx_circle(cx, 132.0f, 4.8f, C_ACCENT, 255);
+                } else {
+                    gfx_circle_stroke(cx, 132.0f, 4.4f, 1.5f, C_HL_EDGE, 230);
+                }
+            }
         }
     }
     draw_text_cy(160, 157.0f, brand_name(), UI_FS, C_YELLOW, 180, 1);
@@ -7484,6 +7506,7 @@ void app_init(void)
     secure_zero(g_lock_pass_input, sizeof(g_lock_pass_input));
     g_lock_pass_len = 0;
     g_lock_pass_wrong = 0;
+    g_lock_ok_count = 0;
     g_sp = 1;
     memset(&g_st[0], 0, sizeof(g_st[0]));
     g_st[0].kind = PAGE_HOME;
@@ -7525,6 +7548,7 @@ int app_sim_screen(const char *name)
     g_lock_pass_len = 0;
     g_lock_pass_wrong = 0;
     g_lock_pass_wrong_t0 = 0;
+    g_lock_ok_count = 0;
     home_overlay_reset();
     g_busy = NULL;
     g_toast_until = 0;
@@ -7594,7 +7618,8 @@ int app_sim_screen(const char *name)
     if (!strcmp(name, "quick_power")) { g_bar_focus = QS_POWER; quick_open_panel(QS_POWER, now); g_quick_anim = 1.0f; return 1; }
     if (!strcmp(name, "quick_clock")) { g_bar_focus = QS_CLOCK; quick_open_panel(QS_CLOCK, now); g_quick_anim = 1.0f; return 1; }
     if (!strcmp(name, "menu")) { g_app_menu_open = 1; g_app_menu_app = 0; g_app_menu_sel = 0; return 1; }
-    if (!strcmp(name, "lock")) { g_locked = 1; g_lock_awake = 1; g_lock_t0 = now + 600000; return 1; }
+    if (!strcmp(name, "lock")) { g_locked = 1; g_lock_awake = 1; g_lock_t0 = now + 600000; g_lock_ok_count = 0; return 1; }
+    if (!strcmp(name, "lockdots")) { g_locked = 1; g_lock_awake = 1; g_lock_t0 = now + 600000; g_lock_ok_count = 2; return 1; }
     if (!strcmp(name, "lockpass")) {
         cfg_lock_pass_set("1234");
         g_locked = 1; g_lock_awake = 1; g_lock_t0 = now + 600000; /* keep lit for screenshots */
