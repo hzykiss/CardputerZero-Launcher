@@ -223,6 +223,8 @@ static long long g_lock_pass_wrong_t0 = 0;
 #define LOCK_PASS_MAX 63
 /* Default (no-password) OK-press progress on the lock screen. */
 static int g_lock_ok_count = 0;
+static long long g_lock_shake_t0 = 0;
+#define LOCK_SHAKE_MS 420
 static const char *g_busy = NULL;
 static char g_toast[128];
 static long long g_toast_until = 0;
@@ -4326,6 +4328,7 @@ static void enter_screen_off(long long now)
     g_lock_pass_len = 0;
     g_lock_pass_wrong = 0;
     g_lock_ok_count = 0;
+    g_lock_shake_t0 = 0;
     g_held_key = 0;
     g_held_count = 0;
     g_car_hold_dir = 0;
@@ -4341,6 +4344,7 @@ static void wake_screen_off(long long now)
     g_lock_awake = 1;
     g_last_activity = now;
     g_lock_ok_count = 0;
+    g_lock_shake_t0 = 0;
     if (g_locked) g_lock_t0 = now; /* restart post-lock screen-off delay */
     sys_brightness_set(g_s.bright > 0 ? g_s.bright : 80);
 }
@@ -4365,6 +4369,7 @@ static void enter_lock(long long now)
     g_lock_pass_len = 0;
     g_lock_pass_wrong = 0;
     g_lock_ok_count = 0;
+    g_lock_shake_t0 = 0;
     audio_play(SND_LOCK);
 }
 
@@ -4377,6 +4382,7 @@ static void wake_lock(long long now)
     g_lock_t0 = now; /* restart post-lock screen-off delay */
     g_lock_pass_wrong = 0;
     g_lock_ok_count = 0;
+    g_lock_shake_t0 = 0;
     sys_brightness_set(g_s.bright > 0 ? g_s.bright : 80);
 }
 
@@ -4392,6 +4398,7 @@ static void unlock_now(long long now)
     g_lock_pass_len = 0;
     g_lock_pass_wrong = 0;
     g_lock_ok_count = 0;
+    g_lock_shake_t0 = 0;
     audio_play(SND_UNLOCK);
 }
 
@@ -4763,7 +4770,10 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
                     audio_play(SND_SELECT);
                 }
             } else {
-                if (press == 1) g_lock_ok_count = 0;
+                if (press == 1) {
+                    g_lock_ok_count = 0;
+                    g_lock_shake_t0 = now;
+                }
                 audio_play(SND_BLOCKED);
             }
             return 1;
@@ -4776,8 +4786,10 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
                 g_lock_pass_len = 0;
                 g_lock_pass_wrong = 1;
                 g_lock_pass_wrong_t0 = now;
+                g_lock_shake_t0 = now;
                 audio_play(SND_BLOCKED);
             } else {
+                g_lock_shake_t0 = now;
                 audio_play(SND_BLOCKED);
             }
             return 1;
@@ -4788,6 +4800,7 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
                 secure_zero(g_lock_pass_input, sizeof(g_lock_pass_input));
                 g_lock_pass_len = 0;
                 g_lock_pass_wrong = 0;
+                g_lock_shake_t0 = 0;
                 audio_play(SND_SELECT);
             }
             return 1;
@@ -4800,6 +4813,7 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
                 g_lock_pass_input[--g_lock_pass_len] = 0;
             }
             g_lock_pass_wrong = 0;
+            g_lock_shake_t0 = 0;
             return 1;
         }
         if (press == 1 && !alt) {
@@ -4810,6 +4824,7 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
                     g_lock_pass_input[g_lock_pass_len] = 0;
                 }
                 g_lock_pass_wrong = 0;
+                g_lock_shake_t0 = 0;
             }
         }
         return 1;
@@ -5680,6 +5695,10 @@ int app_tick(long long now)
             g_lock_pass_wrong = 0;
             dirty = 1;
         }
+        if (g_lock_shake_t0 > 0) {
+            if (now - g_lock_shake_t0 >= LOCK_SHAKE_MS) g_lock_shake_t0 = 0;
+            dirty = 1;
+        }
         if (!g_screen_off) {
             int delay = cfg_screen_off_delay_seconds();
             if (delay >= 0 && now - g_lock_t0 >= (long long)delay * 1000) {
@@ -5928,6 +5947,10 @@ int app_poll_ms(long long now)
         if (rem < next) next = rem;
     }
     if (g_locked) {
+        if (g_lock_shake_t0 > 0) {
+            long long rem = g_lock_shake_t0 + LOCK_SHAKE_MS - now;
+            if (rem > 0) return rem < 16 ? 16 : (int)rem;
+        }
         if (!g_screen_off) {
             int delay = cfg_screen_off_delay_seconds();
             if (delay >= 0) {
@@ -6958,9 +6981,45 @@ static void render_confirm(long long now)
 }
 
 /* ---- lock ---- */
+static int lock_shaking(long long now)
+{
+    return g_lock_shake_t0 > 0 && now >= g_lock_shake_t0 && now - g_lock_shake_t0 < LOCK_SHAKE_MS;
+}
+
+static void draw_lock_dots(float cx, float cy, int total, int filled, int error, long long now)
+{
+    float dx = 0.0f;
+    if (error && lock_shaking(now)) {
+        long long el = now - g_lock_shake_t0;
+        float damp = 1.0f - (float)el / (float)LOCK_SHAKE_MS;
+        dx = sinf((float)el * 0.06f) * 7.0f * damp;
+    }
+    if (total < 1) total = 1;
+    if (total > 63) total = 63;
+    if (filled < 0) filled = 0;
+    if (filled > total) filled = total;
+    float step = 18.0f;
+    if (total > 1 && (float)(total - 1) * step > 262.0f)
+        step = 262.0f / (float)(total - 1);
+    float r = step * 0.27f;
+    if (r > 4.8f) r = 4.8f;
+    if (r < 1.5f) r = 1.5f;
+    uint16_t fill_col = error ? C_RED : C_ACCENT;
+    uint16_t ring_col = error ? C_RED : C_HL_EDGE;
+    for (int i = 0; i < total; i++) {
+        float x = cx + dx + ((float)i - (float)(total - 1) * 0.5f) * step;
+        if (i < filled) {
+            gfx_circle(x, cy, r, fill_col, 255);
+        } else {
+            float hr = r > 2.0f ? r - 0.4f : r;
+            float lw = r >= 3.0f ? 1.5f : 1.0f;
+            gfx_circle_stroke(x, cy, hr, lw, ring_col, 230);
+        }
+    }
+}
+
 static void render_lock(long long now)
 {
-    (void)now;
     gfx_gradient(RGB565(7, 12, 22), RGB565(4, 7, 13));
     /* subtle top/bottom vignette borders */
     struct tm tm;
@@ -6980,34 +7039,21 @@ static void render_lock(long long now)
     }
     draw_text_cy(160, 93.0f, date, UI_FS, C_DIM, 255, 1);
     if (g_lock_awake) {
+        int shaking = lock_shaking(now);
         if (cfg_lock_pass_enabled()) {
+            int wrong = g_lock_pass_wrong || shaking;
             draw_text_cy(160, 111.0f,
                          g_lock_pass_wrong ? L("密码错误，请重试", "Wrong password, try again")
                                            : L("输入密码后按 OK 解锁", "Enter password, then OK"),
-                         UI_FS, g_lock_pass_wrong ? C_RED : C_DIM, 255, 1);
-            gfx_rrect(72, 121, 176, 26, 8, RGB565(14, 25, 42), 255);
-            gfx_rrect_stroke(72.5f, 121.5f, 175.0f, 25.0f, 7.5f, 1.2f,
-                             g_lock_pass_wrong ? C_RED : C_HL_EDGE, 235);
-            if (g_lock_pass_len > 0) {
-                int stars = g_lock_pass_len > 32 ? 32 : g_lock_pass_len;
-                char masked[49];
-                memset(masked, '*', (size_t)stars);
-                masked[stars] = 0;
-                draw_text_cy(160, 134.0f, masked, UI_FS, C_TEXT, 255, 1);
-            } else {
-                draw_text_cy(160, 134.0f, "|", UI_FS, C_ACCENT, 255, 1);
-            }
+                         UI_FS, wrong ? C_RED : C_DIM, 255, 1);
+            int total = cfg_lock_pass_len;
+            if (total <= 0) total = g_lock_pass_len > 0 ? g_lock_pass_len : 4;
+            if (g_lock_pass_len > total) total = g_lock_pass_len;
+            draw_lock_dots(160.0f, 132.0f, total, g_lock_pass_len, wrong, now);
         } else {
             draw_text_cy(160, 111.0f, L("连续按 3 次 OK 解锁", "Press OK 3 times to unlock"),
                          UI_FS, C_DIM, 255, 1);
-            for (int i = 0; i < 3; i++) {
-                float cx = 160.0f + (float)(i - 1) * 18.0f;
-                if (i < g_lock_ok_count) {
-                    gfx_circle(cx, 132.0f, 4.8f, C_ACCENT, 255);
-                } else {
-                    gfx_circle_stroke(cx, 132.0f, 4.4f, 1.5f, C_HL_EDGE, 230);
-                }
-            }
+            draw_lock_dots(160.0f, 132.0f, 3, g_lock_ok_count, shaking, now);
         }
     }
     draw_text_cy(160, 157.0f, brand_name(), UI_FS, C_YELLOW, 180, 1);
@@ -7507,6 +7553,7 @@ void app_init(void)
     g_lock_pass_len = 0;
     g_lock_pass_wrong = 0;
     g_lock_ok_count = 0;
+    g_lock_shake_t0 = 0;
     g_sp = 1;
     memset(&g_st[0], 0, sizeof(g_st[0]));
     g_st[0].kind = PAGE_HOME;
@@ -7549,6 +7596,7 @@ int app_sim_screen(const char *name)
     g_lock_pass_wrong = 0;
     g_lock_pass_wrong_t0 = 0;
     g_lock_ok_count = 0;
+    g_lock_shake_t0 = 0;
     home_overlay_reset();
     g_busy = NULL;
     g_toast_until = 0;
@@ -7620,6 +7668,7 @@ int app_sim_screen(const char *name)
     if (!strcmp(name, "menu")) { g_app_menu_open = 1; g_app_menu_app = 0; g_app_menu_sel = 0; return 1; }
     if (!strcmp(name, "lock")) { g_locked = 1; g_lock_awake = 1; g_lock_t0 = now + 600000; g_lock_ok_count = 0; return 1; }
     if (!strcmp(name, "lockdots")) { g_locked = 1; g_lock_awake = 1; g_lock_t0 = now + 600000; g_lock_ok_count = 2; return 1; }
+    if (!strcmp(name, "lockshake")) { g_locked = 1; g_lock_awake = 1; g_lock_t0 = now + 600000; g_lock_ok_count = 0; g_lock_shake_t0 = now - 60; return 1; }
     if (!strcmp(name, "lockpass")) {
         cfg_lock_pass_set("1234");
         g_locked = 1; g_lock_awake = 1; g_lock_t0 = now + 600000; /* keep lit for screenshots */

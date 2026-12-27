@@ -110,6 +110,7 @@ extern int cfg_lock_time; /* index 0..6: idle timeout before locking */
 extern int cfg_screen_off_delay; /* index 0..7: screen-off delay after lock */
 extern int cfg_lock_key; /* evdev keycode for long-press lock on home */
 extern char cfg_lock_pass_hash[65]; /* SHA-256 hex; empty = lock password disabled */
+extern int cfg_lock_pass_len; /* configured password length (for lock-screen progress dots) */
 extern int cfg_external_kb;
 extern int cfg_eth_on;
 extern int cfg_sound;     /* key sound effects on/off, default 1 */

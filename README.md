@@ -167,15 +167,18 @@ entry and every deployment payload file). `dist/` is git-ignored; upload the
   shown immediately; at the delay the backlight turns off. The first key
   pressed while the screen is off only wakes the display (even if it is `OK`).
   With no lock password set, press `OK` three times in a row to unlock; three
-  dots show progress (hollow → filled), and any other key resets the count.
-  The lock screen also stays wakeable during the screen-off delay.
+  dots show progress (hollow → filled). Any wrong key resets the count and
+  makes the three hollow dots shake briefly. The lock screen also stays
+  wakeable during the screen-off delay.
 - Lock password: Settings → Screen → Lock Password enables password unlock
   (`lock_pass_hash`). Enter a new password and confirm it; leave the first
-  field empty and press OK to disable. While locked, the entered password is
-  shown masked (`*`) and only `OK` (Enter) submits it; Backspace edits and
-  Ctrl+U clears it. A wrong password shows a brief error and clears the input.
-  Only a salted-style SHA-256 hash (fixed prefix + password) is stored in the
-  config, never the plaintext password.
+  field empty and press OK to disable. While locked, the input state uses the
+  same circle progress indicator: one circle per configured password
+  character, filled as you type; only `OK` (Enter) submits it, Backspace
+  edits and Ctrl+U clears it. A wrong password clears the input, shows a
+  brief error and shakes the hollow circles. Only a salted-style SHA-256 hash
+  (fixed prefix + password) plus the length (`lock_pass_len`) are stored in
+  the config, never the plaintext password.
 - Hold-to-lock key: on the clean unlocked home screen, hold the configured key
   for 0.8 s to lock immediately (default `Esc`). A short press still performs
   its normal action. Change it in Settings → Launcher → Hold-to-lock Key: press
@@ -371,6 +374,7 @@ lock_time=0       # idle before locking: 0 never, 1..6 = 10/30/60/120/180/300s
 screen_off_delay=0 # after lock: 0 immediate, 1..6 same delays, 7 = never
 lock_key=1        # evdev key code for home long-press lock (default 1 = Esc)
 lock_pass_hash=   # SHA-256 hash of lock password; empty = 3x OK unlock
+lock_pass_len=0   # configured password length (progress circles)
 external_kb=0
 eth=0
 sound=1           # official key sound effects

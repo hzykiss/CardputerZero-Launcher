@@ -535,8 +535,10 @@ int cfg_lock_pass_enabled(void) { return cfg_lock_pass_hash[0] != 0; }
 
 void cfg_lock_pass_set(const char *password)
 {
-    if (!password || !*password) { cfg_lock_pass_hash[0] = 0; return; }
+    if (!password || !*password) { cfg_lock_pass_hash[0] = 0; cfg_lock_pass_len = 0; return; }
     lock_pass_hash_hex(password, cfg_lock_pass_hash);
+    size_t n = strlen(password);
+    cfg_lock_pass_len = n > 63 ? 63 : (int)n;
 }
 
 int cfg_lock_pass_verify(const char *password)
@@ -557,6 +559,7 @@ int cfg_lock_time = 0; /* index 0..6: idle timeout before lock, 0 = never */
 int cfg_screen_off_delay = 0; /* index 0..7: screen off after lock, 0 = immediate, 7 = never */
 int cfg_lock_key = 1; /* KEY_ESC by default */
 char cfg_lock_pass_hash[65] = ""; /* SHA-256 hex; empty = disabled */
+int cfg_lock_pass_len = 0; /* number of characters in configured password */
 int cfg_external_kb = 0;
 int cfg_eth_on = 0;
 int cfg_sound = 1;
@@ -599,6 +602,7 @@ void cfg_load(void)
     cfg_screen_off_delay = 0;
     cfg_lock_key = 1;
     cfg_lock_pass_hash[0] = 0;
+    cfg_lock_pass_len = 0;
     for (int i = 0; i < CFG_BAR_MAX; i++) { cfg_bar_order[i] = bar_def_legacy[i]; cfg_bar_on[i] = 1; }
     snprintf(cfg_brand, sizeof(cfg_brand), "ZERO");
     const char *e = getenv("ZERO_LAUNCHER_LANG");
@@ -641,6 +645,10 @@ void cfg_load(void)
             }
             if (ok) snprintf(cfg_lock_pass_hash, sizeof(cfg_lock_pass_hash), "%s", v);
             else cfg_lock_pass_hash[0] = 0;
+        }
+        else if (strcmp(k, "lock_pass_len") == 0) {
+            int n = atoi(v);
+            if (n >= 0 && n <= 63) cfg_lock_pass_len = n;
         }
         else if (strcmp(k, "dark_time") == 0) { int d = atoi(v); if (d >= 0 && d <= 6) legacy_lock_time = d; }
         else if (strcmp(k, "lock_delay") == 0) { int d = atoi(v); if (d >= 0 && d <= 7) legacy_screen_off_delay = d; }
@@ -695,6 +703,7 @@ void cfg_load(void)
     if (!have_lock_time && legacy_lock_time >= 0) cfg_lock_time = legacy_lock_time;
     if (!have_screen_off_delay && legacy_screen_off_delay >= 0)
         cfg_screen_off_delay = legacy_screen_off_delay;
+    if (!cfg_lock_pass_hash[0]) cfg_lock_pass_len = 0;
     /* Persisted files from older builds stored a legacy positional order
      * (1,2,...,8) where focus/editor order disagreed with the right-hand
      * icon cluster.  Canonicalize to visual left-to-right focus order:
@@ -751,8 +760,8 @@ void cfg_save(void)
     for (int i = 0; i < CFG_BAR_MAX; i++) fprintf(f, "%s%d", i ? "," : "", cfg_bar_order[i]);
     fprintf(f, "\nbar_on=");
     for (int i = 0; i < CFG_BAR_MAX; i++) fprintf(f, "%s%d", i ? "," : "", cfg_bar_on[i] ? 1 : 0);
-    fprintf(f, "\nbrand=%s\nssh_host=%s\nssh_port=%s\nssh_user=%s\nssh_key=%s\nsnake_hi=%d\ntank_hi=%d\nlock_pass_hash=%s\n",
-            cfg_brand, cfg_ssh_host, cfg_ssh_port, cfg_ssh_user, cfg_ssh_key, cfg_snake_hi, cfg_tank_hi, cfg_lock_pass_hash);
+    fprintf(f, "\nbrand=%s\nssh_host=%s\nssh_port=%s\nssh_user=%s\nssh_key=%s\nsnake_hi=%d\ntank_hi=%d\nlock_pass_hash=%s\nlock_pass_len=%d\n",
+            cfg_brand, cfg_ssh_host, cfg_ssh_port, cfg_ssh_user, cfg_ssh_key, cfg_snake_hi, cfg_tank_hi, cfg_lock_pass_hash, cfg_lock_pass_len);
     fclose(f);
 }
 

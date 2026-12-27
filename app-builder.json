@@ -1,6 +1,6 @@
 {
   "package_name": "zero-launcher-switcher",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "app_name": "Zero Launcher Switcher",
   "bin_name": "zero-launcher-switcher",
   "description": "Store-safe launcher deployment and switching tool for Cardputer Zero",
