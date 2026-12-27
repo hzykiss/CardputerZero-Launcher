@@ -257,8 +257,6 @@ def check_deb(raw: dict, deb: Path) -> None:
         f"{deploy_dir}/zero-priv": 0o755,
         f"{deploy_dir}/zero-launcher-switch": 0o755,
         f"{deploy_dir}/zero-launcher-run": 0o755,
-        f"{deploy_dir}/zero-launcher.desktop": 0o644,
-        f"{deploy_dir}/zero-launcher.png": 0o644,
         f"{deploy_dir}/bash_profile.snippet": 0o644,
     }
     for rel, mode in deploy_files.items():
@@ -276,11 +274,8 @@ def check_deb(raw: dict, deb: Path) -> None:
     guard = (members[f"{deploy_dir}/bash_profile.snippet"][1] or b"").decode("utf-8")
     if "/usr/local/bin/zero-launcher-run" not in guard or "/dev/tty1" not in guard:
         fail("deployment payload tty1 guard is incomplete")
-    deploy_desktop = (members[f"{deploy_dir}/zero-launcher.desktop"][1] or b"").decode("utf-8")
-    if "Exec=/usr/local/bin/zero-launcher-switch" not in deploy_desktop or "Icon=share/images/zero-launcher.png" not in deploy_desktop:
-        fail("deployment payload desktop does not switch to the installed launcher")
-    if not (members[f"{deploy_dir}/zero-launcher.png"][1] or b"").startswith(PNG_SIG):
-        fail("deployment payload launcher icon is not a PNG")
+    if "zero-launcher.desktop" not in deploy_script or "zero-launcher.png" not in deploy_script:
+        fail("deployment payload helper does not clean up legacy launcher icon")
     bytes_size = sum(len(d or b"") for _m, d in members.values())
     ok(f"deb structure, switcher + full launcher arm64 ELF, paths/owner/0755, desktop entry, deployment payload, {len(members)} entries, {bytes_size} bytes payload, version {version}")
 

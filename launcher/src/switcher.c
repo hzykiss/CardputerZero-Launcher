@@ -724,24 +724,17 @@ static void render_switcher(long long now)
         SHint rh[] = { { 0, "Enter", L("确认", "Confirm") } };
         draw_bottom_hints(lh, 1, rh, 1, 255);
     } else if (g_focus == 0 || g_focus == 1) {
-        SHint lh[5];
+        SHint lh[3];
         int n = 0;
-        lh[n++] = (SHint){ IC_ARROW_UP, "", "" };
-        lh[n++] = (SHint){ IC_ARROW_DOWN, "", L("选择", "Select") };
         lh[n++] = (SHint){ IC_ARROW_LEFT, "", "" };
         lh[n++] = (SHint){ IC_ARROW_RIGHT, "", L("移动", "Cursor") };
         lh[n++] = (SHint){ 0, "Tab", L("下一项", "Next") };
-        SHint rh[2];
-        int rn = 0;
-        rh[rn++] = (SHint){ 0, "Esc", L("退出", "Exit") };
-        draw_bottom_hints(lh, n, rh, rn, 255);
-    } else {
-        SHint lh[] = {
-            { IC_ARROW_UP, "", "" }, { IC_ARROW_DOWN, "", L("选择", "Select") },
-            { 0, "Enter", L("确认", "OK") }
-        };
         SHint rh[] = { { 0, "Esc", L("退出", "Exit") } };
-        draw_bottom_hints(lh, 3, rh, 1, 255);
+        draw_bottom_hints(lh, n, rh, 1, 255);
+    } else {
+        SHint lh[] = { { 0, "Enter", L("确认", "OK") } };
+        SHint rh[] = { { 0, "Esc", L("退出", "Exit") } };
+        draw_bottom_hints(lh, 1, rh, 1, 255);
     }
 
     if (g_modal) draw_modal();

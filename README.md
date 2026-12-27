@@ -243,14 +243,14 @@ entry and every deployment payload file). `dist/` is git-ignored; upload the
   performs the same full device deployment as the manual project flow:
   installs `/usr/local/bin/{zero-launcher,zero-priv,zero-launcher-switch,zero-launcher-run}`,
   `/etc/sudoers.d/zero-launcher` (validated with `visudo`), the tty1 guard in
-  `~/.zprofile`/`~/.bash_profile`, the getty autologin drop-in and desktop
-  entries/icons, masks `fb_load.service` and the official user `APPLaunch`
-  service, and handles failures with rollback. After deployment succeeds the
-  **Switch Launcher** button becomes available: it asks for the password again,
-  confirms, and schedules a root worker that stops the official APPLaunch and
-  the switcher, restarts `getty@tty1`, and launches the full launcher. The
-  password is only passed through stdin for that operation and is never saved
-  or logged. The switcher is not inside the full launcher settings; the full
+  `~/.zprofile`/`~/.bash_profile`, the getty autologin drop-in, removes the
+  legacy second `Zero Launcher` desktop entry/icon so only the switcher icon
+  remains, masks `fb_load.service` and the official user `APPLaunch` service,
+  and handles failures with rollback. After deployment succeeds the
+  **Switch Launcher** button becomes available: confirms and schedules a root
+  worker that stops the official APPLaunch and the switcher, restarts
+  `getty@tty1`, and launches the full launcher. The password is only passed
+  through stdin for that operation and is never saved or logged. The switcher is not inside the full launcher settings; the full
   launcher's own Launcher settings contain only its name/bar/switch actions.
 - Settings → Launcher → Top-left Name: changes the ZERO label in the top bar
   and lock screen (up to 12 bytes, saved as `brand=`).
@@ -261,10 +261,10 @@ entry and every deployment payload file). `dist/` is git-ignored; upload the
   launcher itself; the only way back to the official desktop is this settings
   entry. Holding Esc inside the built-in terminal (3 s) and Esc handling in
   built-in apps or external programs are unchanged.
-  The official desktop shows a custom `Zero Launcher` app:
-  `/usr/share/APPLaunch/applications/zero-launcher.desktop` with icon
-  `/usr/share/APPLaunch/share/images/zero-launcher.png`; our own app scanner
-  skips that desktop file so the launcher never lists itself.
+  The official desktop shows only the **Zero Launcher Switcher** app; the
+  deployment removes any legacy `zero-launcher.desktop` entry and
+  `zero-launcher.png` icon so no second `Zero Launcher` icon appears. Our own
+  app scanner skips both desktop entries when present.
 
 ## Device deployment
 
@@ -287,11 +287,6 @@ ssh user@device 'sudo install -m755 /tmp/zero-priv.new /usr/local/bin/zero-priv'
 ssh user@device 'sudo install -m755 /tmp/zero-launcher-switch.new /usr/local/bin/zero-launcher-switch'
 ssh user@device 'sudo install -m755 /tmp/zero-launcher-run.new /usr/local/bin/zero-launcher-run'
 ssh user@device 'sudo systemctl restart getty@tty1'
-# Official desktop entry + icon that start this launcher from APPLaunch:
-scp launcher/official-desktop/zero-launcher.desktop user@device:/tmp/
-scp launcher/official-desktop/zero-launcher.png user@device:/tmp/zero-launcher.png
-ssh user@device 'sudo install -m644 /tmp/zero-launcher.desktop /usr/share/APPLaunch/applications/zero-launcher.desktop'
-ssh user@device 'sudo install -m644 /tmp/zero-launcher.png /usr/share/APPLaunch/share/images/zero-launcher.png'
 ```
 
 Device logs are written to `/tmp/zero-launcher.log`. The official `fb_load`

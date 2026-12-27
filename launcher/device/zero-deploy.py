@@ -36,8 +36,8 @@ SWITCH_SCRIPT = Path("/usr/local/bin/zero-launcher-switch")
 RUN_SCRIPT = Path("/usr/local/bin/zero-launcher-run")
 SUDOERS_FILE = Path("/etc/sudoers.d/zero-launcher")
 
-OFFICIAL_DESKTOP = Path("/usr/share/APPLaunch/applications/zero-launcher.desktop")
-OFFICIAL_ICON = Path("/usr/share/APPLaunch/share/images/zero-launcher.png")
+LEGACY_DESKTOP = Path("/usr/share/APPLaunch/applications/zero-launcher.desktop")
+LEGACY_ICON = Path("/usr/share/APPLaunch/share/images/zero-launcher.png")
 
 AUTOLOGIN_DIR = Path("/etc/systemd/system/getty@tty1.service.d")
 AUTOLOGIN_FILE = AUTOLOGIN_DIR / "autologin.conf"
@@ -452,14 +452,16 @@ def disable_fb_load(rb):
     systemctl("stop", "fb_load.service", timeout=8)
 
 
-def install_desktop_and_icon(rb):
-    icon_src = PAYLOAD_DIR / "zero-launcher.png"
-    desktop_src = PAYLOAD_DIR / "zero-launcher.desktop"
-    for src, dst in ((icon_src, OFFICIAL_ICON), (desktop_src, OFFICIAL_DESKTOP)):
-        if not src.is_file():
-            raise RuntimeError("缺少文件：" + str(src))
-        rb.remember(dst)
-        atomic_install(src, dst, 0o644, 0, 0)
+def remove_legacy_launcher_entries(rb):
+    # The standalone switcher is the only AppStore icon we want visible.
+    # Remove the old second "Zero Launcher" desktop entry/icon if present.
+    for dst in (LEGACY_DESKTOP, LEGACY_ICON):
+        if os.path.lexists(str(dst)):
+            rb.remember(dst)
+            try:
+                dst.unlink()
+            except FileNotFoundError:
+                pass
 
 
 def apply_deploy(pw):
@@ -482,7 +484,7 @@ def apply_deploy(pw):
         for src, dst in required.items():
             rb.remember(dst)
             atomic_install(src, dst, 0o755, 0, 0)
-        install_desktop_and_icon(rb)
+        remove_legacy_launcher_entries(rb)
         install_sudoers(pw, rb)
         install_profile_guard(pw, rb)
         write_autologin(pw, rb)
@@ -543,8 +545,6 @@ def apply_switch(pw):
     for p in (LAUNCHER_BIN, PRIV_BIN, SWITCH_SCRIPT, RUN_SCRIPT):
         if not (p.is_file() and os.access(str(p), os.X_OK)):
             fail("启动器尚未部署，请先执行 Deploy")
-    if not OFFICIAL_DESKTOP.is_file():
-        fail("启动器桌面入口尚未部署，请先执行 Deploy")
     if not schedule_switch_worker(pw):
         fail("无法安排切换任务")
     print("ZERO_SWITCH_SCHEDULED")
@@ -640,6 +640,7 @@ def apply_switch_worker(pw, delay):
         mask_official_applaunch(pw, rb)
         install_profile_guard(pw, rb)
         disable_fb_load(rb)
+        remove_legacy_launcher_entries(rb)
         rc, _ = systemctl("daemon-reload", timeout=10)
         if rc != 0:
             raise RuntimeError("daemon-reload failed")

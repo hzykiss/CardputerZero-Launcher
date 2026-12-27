@@ -135,8 +135,6 @@ install -m 0755 "$ROOT/launcher/device/zero-deploy.py" "$DEPLOY_DIR/zero-deploy.
 install -m 0755 "$ROOT/launcher/device/zero-priv" "$DEPLOY_DIR/zero-priv"
 install -m 0755 "$ROOT/launcher/device/zero-launcher-switch" "$DEPLOY_DIR/zero-launcher-switch"
 install -m 0755 "$ROOT/launcher/deploy/zero-launcher-run" "$DEPLOY_DIR/zero-launcher-run"
-install -m 0644 "$ROOT/packaging/zero-launcher.desktop" "$DEPLOY_DIR/zero-launcher.desktop"
-install -m 0644 "$ROOT/packaging/zero-launcher.png" "$DEPLOY_DIR/zero-launcher.png"
 install -m 0644 "$ROOT/packaging/bash_profile.snippet" "$DEPLOY_DIR/bash_profile.snippet"
 install -m 0644 "$ROOT/README.md" "$DATA/usr/share/doc/$PACKAGE_NAME/README.md"
 install -m 0644 "$ROOT/LICENSE" "$DATA/usr/share/doc/$PACKAGE_NAME/LICENSE"
