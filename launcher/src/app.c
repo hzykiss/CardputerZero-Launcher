@@ -4276,6 +4276,7 @@ static void wake_screen_off(long long now)
     g_screen_off_t0 = 0;
     g_lock_awake = 1;
     g_last_activity = now;
+    if (g_locked) g_lock_t0 = now; /* restart post-lock screen-off delay */
     sys_brightness_set(g_s.bright > 0 ? g_s.bright : 80);
 }
 
@@ -4304,6 +4305,7 @@ static void wake_lock(long long now)
     g_screen_off_t0 = 0;
     g_lock_awake = 1;
     g_last_activity = now;
+    g_lock_t0 = now; /* restart post-lock screen-off delay */
     sys_brightness_set(g_s.bright > 0 ? g_s.bright : 80);
 }
 
