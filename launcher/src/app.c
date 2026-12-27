@@ -5108,13 +5108,13 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
         return 0;
 
     case PAGE_CATS:
-        if (up) {
+        if (up || (tab && shift)) {
             if (p->sel > 0) p->sel--;
             else { p->sel = CAT_COUNT - 1; p->top = CAT_COUNT > UI_ROWS ? CAT_COUNT - UI_ROWS : 0; }
             if (p->sel < p->top) p->top = p->sel;
             return 1;
         }
-        if (down) {
+        if (down || (tab && !shift)) {
             if (p->sel < CAT_COUNT - 1) p->sel++;
             else { p->sel = 0; p->top = 0; }
             if (p->sel >= p->top + UI_ROWS) p->top = p->sel - UI_ROWS + 1;
@@ -5130,13 +5130,13 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
 
     case PAGE_ITEMS: {
         int cnt = g_cat_items[p->cat].n;
-        if (up) {
+        if (up || (tab && shift)) {
             if (p->sel > 0) p->sel--;
             else { p->sel = cnt > 0 ? cnt - 1 : 0; p->top = cnt > UI_ROWS ? cnt - UI_ROWS : 0; }
             if (p->sel < p->top) p->top = p->sel;
             return 1;
         }
-        if (down) {
+        if (down || (tab && !shift)) {
             if (p->sel < cnt - 1) p->sel++;
             else { p->sel = 0; p->top = 0; }
             if (p->sel >= p->top + UI_ROWS) p->top = p->sel - UI_ROWS + 1;
@@ -5171,13 +5171,13 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
     case PAGE_CHOICE: {
         const ItemDef *it = &g_cat_items[p->cat].items[p->item_idx];
         int cnt = item_choice_count(it->id);
-        if (up) {
+        if (up || (tab && shift)) {
             if (p->sel > 0) p->sel--;
             else { p->sel = cnt > 0 ? cnt - 1 : 0; p->top = cnt > UI_ROWS ? cnt - UI_ROWS : 0; }
             if (p->sel < p->top) p->top = p->sel;
             return 1;
         }
-        if (down) {
+        if (down || (tab && !shift)) {
             if (p->sel < cnt - 1) p->sel++;
             else { p->sel = 0; p->top = 0; }
             if (p->sel >= p->top + UI_ROWS) p->top = p->sel - UI_ROWS + 1;

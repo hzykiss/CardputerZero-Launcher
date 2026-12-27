@@ -135,7 +135,7 @@
 
 ### 设置页
 
-- 上下（或 Fn 映射的 X/F 等）切换条目，列表到达首尾时循环回绕。
+- 上下（或 Fn 映射的 X/F 等）切换条目，列表到达首尾时循环回绕；`Tab` 切到下一个条目/选项，`Shift+Tab` 切到上一个。
 - 在设置菜单及各级子菜单中：滑块、开关和具体选项（如自动熄屏、自动锁屏、语言/主题/菜单等）继续用左/右调整或切换，选项值以 `< 值 >` 夹在左右箭头之间；只有分类、文本编辑、信息/管理页面、动作等会打开页面的“目录式”条目才支持按右直接进入（效果等同 OK）。底部不再显示“右键进入”提示；选择列表仍用 OK 确认。**屏幕缩放**单击左/右为 1% 步进（100%–300% 任意整数），按住自动重复时为 5% 步进，屏幕下方显示百分比 OSD。
 - OK（Enter）确认/进入。
 - Esc / 返回 返回上一页。
@@ -336,7 +336,7 @@ make check     # 构建并自检元数据、图标、截图与 .deb
 
 从 AppStore 安装 `.deb` 后，在官方 APPLaunch 桌面点击 **Zero Launcher Switcher / 零启动器切换**。界面顶部是“管理员”和“密码”两个输入框，底部是 **部署 / Deploy** 与 **切换到启动器 / Switch Launcher** 两个按钮：
 
-1. **填写管理员与密码**：管理员字段默认 `root`，也可以填当前登录用户名；密码输入框默认隐藏，按 `Tab`（或 `Ctrl+R`）显示/隐藏，`Ctrl+U` 清空，方向键/Home/End/退格/Delete 编辑。`Up/Down` 在管理员、密码、部署按钮、切换按钮之间移动焦点。
+1. **填写管理员与密码**：管理员字段默认 `root`，也可以填当前登录用户名；密码输入框默认隐藏，按 `Ctrl+R` 显示/隐藏，`Ctrl+U` 清空，方向键/Home/End/退格/Delete 编辑。`Tab` / `Shift+Tab` 依次切到下一个/上一个控件（管理员、密码、部署按钮、切换按钮，循环）；`Up/Down` 也可上下移动焦点。
 2. **部署（Deploy）**：按 Enter 或 Space 打开确认框，确认后以当前输入认证（`root` 走 `su` 的 PTY 密码提示，当前登录用户走 `sudo -S -p "" -u root`），执行包内 `/usr/share/APPLaunch/share/zero-launcher-switcher/zero-deploy.py --user <管理员> --action deploy`。用户名只允许 `root` 或当前用户，格式/空密码会在界面提示；认证失败、超时或部署错误会显示原因。
 3. **部署内容**：安装 `/usr/local/bin/zero-launcher`（完整版启动器）、`zero-priv`、`zero-launcher-switch`、`zero-launcher-run`（0755）；写入 `/etc/sudoers.d/zero-launcher`（0440，先经 `visudo -cf` 校验）；向当前用户的 `~/.zprofile` 与 `~/.bash_profile` 追加 tty1 自启守卫；写入 `getty@tty1` 自动登录 drop-in；安装 `/usr/share/APPLaunch/applications/zero-launcher.desktop`（`Exec=/usr/local/bin/zero-launcher-switch`）和图标；屏蔽 `fb_load.service` 与官方用户的 `APPLaunch.service` 自启、必要时禁用 lightdm。过程中任一步骤失败会恢复备份并重新启用相关服务。密码只经 stdin 交给提权进程，不保存、不写入日志；成功提示“部署完成，可以切换到启动器”。
 4. **切换到启动器（Switch Launcher）**：已部署（四个 `/usr/local/bin` 文件均存在且可执行）后按钮可用。点击需再次输入管理员密码并打开“切换到启动器？”确认框；确认后调用 `zero-deploy.py --user <管理员> --action switch`，它会安排一个独立的 root 临时 worker（`systemd-run`，失败时直接后台拉起 worker）。worker 重新写入自启规则/屏蔽项、停止官方 `APPLaunch` 与切换应用、停止 `getty@tty1` 并重新启动它；tty1 自动登录的 shell 通过 `~/.zprofile`/`~/.bash_profile` 执行 `zero-launcher-run`，随后出现完整版 Zero 启动器。若等待 `zero-launcher` 进程超时，worker 还会以当前用户身份兜底拉起 `zero-launcher-run`。切换日志在 `/var/log/zero-launcher-switch.log`，部署日志在 `/var/log/zero-launcher-deploy.log`。

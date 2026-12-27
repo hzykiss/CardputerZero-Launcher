@@ -350,7 +350,12 @@ static int handle_key(int code, int shift, int ctrl, int alt, int caps, long lon
         g_focus = (g_focus == 3) ? 0 : g_focus + 1;
         return 0;
     }
-    if (code == 15 || (ctrl && code == 19)) { /* Tab / Ctrl+R: reveal password */
+    if (code == 15) { /* Tab: next control, Shift+Tab: previous control */
+        if (shift) g_focus = (g_focus == 0) ? 3 : g_focus - 1;
+        else g_focus = (g_focus == 3) ? 0 : g_focus + 1;
+        return 0;
+    }
+    if (ctrl && code == 19) { /* Ctrl+R: reveal password */
         g_reveal = !g_reveal;
         return 0;
     }
@@ -695,8 +700,8 @@ static void render_switcher(long long now)
     } else {
         char hint[160];
         if (g_pass_len > 0) {
-            if (g_lang) snprintf(hint, sizeof(hint), "Password is used once and never stored  ·  Tab reveals");
-            else snprintf(hint, sizeof(hint), "密码仅用于本次认证，不会保存 · Tab 显示/隐藏");
+            if (g_lang) snprintf(hint, sizeof(hint), "Password is used once and never stored  ·  Ctrl+R reveals");
+            else snprintf(hint, sizeof(hint), "密码仅用于本次认证，不会保存 · Ctrl+R 显示/隐藏");
         } else if (g_lang) {
             snprintf(hint, sizeof(hint), "Authenticate as root or %s", g_cur_user);
         } else {
@@ -725,10 +730,9 @@ static void render_switcher(long long now)
         lh[n++] = (SHint){ IC_ARROW_DOWN, "", L("选择", "Select") };
         lh[n++] = (SHint){ IC_ARROW_LEFT, "", "" };
         lh[n++] = (SHint){ IC_ARROW_RIGHT, "", L("移动", "Cursor") };
-        lh[n++] = (SHint){ 0, "Enter", L("下一项", "Next") };
-        SHint rh[3];
+        lh[n++] = (SHint){ 0, "Tab", L("下一项", "Next") };
+        SHint rh[2];
         int rn = 0;
-        if (g_focus == 1) rh[rn++] = (SHint){ 0, "Tab", L("显隐", "Reveal") };
         rh[rn++] = (SHint){ 0, "Esc", L("退出", "Exit") };
         draw_bottom_hints(lh, n, rh, rn, 255);
     } else {

@@ -149,8 +149,9 @@ entry and every deployment payload file). `dist/` is git-ignored; upload the
   Left/Right wrap across the ends; Del removes the current app from the
   carousel (the full drawer keeps it); icons wiggle; footer shows Move /
   Drop / Del / Cancel.
-- Settings: arrow keys navigate (lists wrap around); Left/Right adjusts
-  sliders, toggles and concrete value choices (Screen Off, Auto Lock,
+- Settings: arrow keys navigate (lists wrap around); `Tab` / `Shift+Tab`
+  move to the next / previous setting, category or list option. Left/Right
+  adjusts sliders, toggles and concrete value choices (Screen Off, Auto Lock,
   language, theme menus, etc.; choices show `< value >` to mark Left/Right
   cycling). Right only enters page-like entries such as
   categories, text editors, info/management pages and actions (same as `OK`);
@@ -235,7 +236,8 @@ entry and every deployment payload file). `dist/` is git-ignored; upload the
   CardputerZero AppStore (`zero-launcher-switcher`). It is a normal-user
   framebuffer app shown in official APPLaunch. Enter the administrator name
   (`root` by default, or the current login user) and password in its two masked
-  fields; `Tab` shows/hides the password. **Deploy** authenticates with `su`
+  fields; `Tab` / `Shift+Tab` move to the next / previous control (or press
+  `Up`/`Down`), and `Ctrl+R` shows/hides the password. **Deploy** authenticates with `su`
   for `root` or `sudo -S` for the current user and runs the packaged
   `/usr/share/APPLaunch/share/zero-launcher-switcher/zero-deploy.py`, which
   performs the same full device deployment as the manual project flow:
