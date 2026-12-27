@@ -106,8 +106,9 @@ extern int cfg_font;       /* UI font profile index */
 extern int cfg_theme;      /* 0 = dark, 1 = light */
 extern int cfg_icon_style; /* 0 = color, 1 = mono, 2 = accent */
 extern int cfg_scale;      /* UI scale percent 100..300 */
-extern int cfg_dark_time;  /* index 0..6 */
-extern int cfg_lock_delay; /* index 0..7: lock delay after screen off */
+extern int cfg_lock_time; /* index 0..6: idle timeout before locking */
+extern int cfg_screen_off_delay; /* index 0..7: screen-off delay after lock */
+extern int cfg_lock_key; /* evdev keycode for long-press lock on home */
 extern int cfg_external_kb;
 extern int cfg_eth_on;
 extern int cfg_sound;     /* key sound effects on/off, default 1 */
@@ -127,8 +128,8 @@ extern int cfg_bar_order[CFG_BAR_MAX];
 extern int cfg_bar_on[CFG_BAR_MAX];
 void cfg_load(void);
 void cfg_save(void);
-int  cfg_dark_seconds(void);
-int  cfg_lock_delay_seconds(void); /* -1 = never, 0 = immediate */
+int  cfg_lock_seconds(void); /* 0 = never */
+int  cfg_screen_off_delay_seconds(void); /* -1 = never, 0 = immediate */
 
 /* screen */
 int  sys_brightness_get(void);

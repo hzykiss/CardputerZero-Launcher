@@ -433,8 +433,9 @@ int cfg_font = CFG_FONT_DEFAULT; /* Pixel Mono + 120% default */
 int cfg_theme = 0;
 int cfg_icon_style = 0;
 int cfg_scale = 120;
-int cfg_dark_time = 0;
-int cfg_lock_delay = 0; /* 0=immediate after screen off, 7=never */
+int cfg_lock_time = 0; /* index 0..6: idle timeout before lock, 0 = never */
+int cfg_screen_off_delay = 0; /* index 0..7: screen off after lock, 0 = immediate, 7 = never */
+int cfg_lock_key = 1; /* KEY_ESC by default */
 int cfg_external_kb = 0;
 int cfg_eth_on = 0;
 int cfg_sound = 1;
@@ -450,19 +451,19 @@ int cfg_tank_hi = 0;
 int cfg_bar_order[CFG_BAR_MAX] = { 1, 8, 2, 3, 4, 5, 6, 7 };
 int cfg_bar_on[CFG_BAR_MAX] = { 1, 1, 1, 1, 1, 1, 1, 1 };
 
-static const int g_dark_secs[] = { 0, 10, 30, 60, 120, 180, 300 };
-static const int g_lock_delays[] = { 0, 10, 30, 60, 120, 180, 300, -1 };
+static const int g_lock_secs[] = { 0, 10, 30, 60, 120, 180, 300 };
+static const int g_screen_off_delays[] = { 0, 10, 30, 60, 120, 180, 300, -1 };
 
-int cfg_dark_seconds(void)
+int cfg_lock_seconds(void)
 {
-    if (cfg_dark_time < 0 || cfg_dark_time > 6) return 0;
-    return g_dark_secs[cfg_dark_time];
+    if (cfg_lock_time < 0 || cfg_lock_time > 6) return 0;
+    return g_lock_secs[cfg_lock_time];
 }
 
-int cfg_lock_delay_seconds(void)
+int cfg_screen_off_delay_seconds(void)
 {
-    if (cfg_lock_delay < 0 || cfg_lock_delay > 7) return 0;
-    return g_lock_delays[cfg_lock_delay];
+    if (cfg_screen_off_delay < 0 || cfg_screen_off_delay > 7) return 0;
+    return g_screen_off_delays[cfg_screen_off_delay];
 }
 
 void cfg_load(void)
@@ -471,6 +472,11 @@ void cfg_load(void)
     int raw_order[CFG_BAR_MAX] = { 1, 2, 3, 4, 5, 6, 7, 8 };
     int raw_on[CFG_BAR_MAX] = { 1, 1, 1, 1, 1, 1, 1, 1 };
     int have_order = 0, have_on = 0;
+    int have_lock_time = 0, have_screen_off_delay = 0;
+    int legacy_lock_time = -1, legacy_screen_off_delay = -1;
+    cfg_lock_time = 0;
+    cfg_screen_off_delay = 0;
+    cfg_lock_key = 1;
     for (int i = 0; i < CFG_BAR_MAX; i++) { cfg_bar_order[i] = bar_def_legacy[i]; cfg_bar_on[i] = 1; }
     snprintf(cfg_brand, sizeof(cfg_brand), "ZERO");
     const char *e = getenv("ZERO_LAUNCHER_LANG");
@@ -501,8 +507,11 @@ void cfg_load(void)
         else if (strcmp(k, "theme") == 0) cfg_theme = atoi(v) ? 1 : 0;
         else if (strcmp(k, "icon_style") == 0) { int ic = atoi(v); if (ic >= 0 && ic <= 2) cfg_icon_style = ic; }
         else if (strcmp(k, "scale") == 0) { int sc = atoi(v); if (sc >= 100 && sc <= 300) cfg_scale = sc; }
-        else if (strcmp(k, "dark_time") == 0) { int d = atoi(v); if (d >= 0 && d <= 6) cfg_dark_time = d; }
-        else if (strcmp(k, "lock_delay") == 0) { int d = atoi(v); if (d >= 0 && d <= 7) cfg_lock_delay = d; }
+        else if (strcmp(k, "lock_time") == 0) { int d = atoi(v); if (d >= 0 && d <= 6) { cfg_lock_time = d; have_lock_time = 1; } }
+        else if (strcmp(k, "screen_off_delay") == 0) { int d = atoi(v); if (d >= 0 && d <= 7) { cfg_screen_off_delay = d; have_screen_off_delay = 1; } }
+        else if (strcmp(k, "lock_key") == 0) { int kc = atoi(v); if (kc > 0 && kc < 256) cfg_lock_key = kc; }
+        else if (strcmp(k, "dark_time") == 0) { int d = atoi(v); if (d >= 0 && d <= 6) legacy_lock_time = d; }
+        else if (strcmp(k, "lock_delay") == 0) { int d = atoi(v); if (d >= 0 && d <= 7) legacy_screen_off_delay = d; }
         else if (strcmp(k, "external_kb") == 0) cfg_external_kb = atoi(v) ? 1 : 0;
         else if (strcmp(k, "eth") == 0) cfg_eth_on = atoi(v) ? 1 : 0;
         else if (strcmp(k, "sound") == 0) cfg_sound = atoi(v) ? 1 : 0;
@@ -548,6 +557,12 @@ void cfg_load(void)
             }
         }
     }
+    /* Migrate older configs: dark_time used to be the idle screen-off timeout and
+     * lock_delay the delay after screen off.  The roles are now swapped: auto
+     * lock happens first on idle, then screen off follows after lock. */
+    if (!have_lock_time && legacy_lock_time >= 0) cfg_lock_time = legacy_lock_time;
+    if (!have_screen_off_delay && legacy_screen_off_delay >= 0)
+        cfg_screen_off_delay = legacy_screen_off_delay;
     /* Persisted files from older builds stored a legacy positional order
      * (1,2,...,8) where focus/editor order disagreed with the right-hand
      * icon cluster.  Canonicalize to visual left-to-right focus order:
@@ -599,8 +614,8 @@ void cfg_save(void)
     int font_id = (cfg_font >= 0 && cfg_font < g_font_profile_count)
                 ? g_font_profiles[cfg_font].persist_id
                 : g_font_profiles[CFG_FONT_DEFAULT].persist_id;
-    fprintf(f, "lang=%d\nfont=%d\ntheme=%d\nicon_style=%d\nscale=%d\ndark_time=%d\nlock_delay=%d\nexternal_kb=%d\neth=%d\nsound=%d\nbt_named_only=%d\ntab_bar=%d\nbar_order=",
-            cfg_lang, font_id, cfg_theme, cfg_icon_style, cfg_scale, cfg_dark_time, cfg_lock_delay, cfg_external_kb, cfg_eth_on, cfg_sound, cfg_bt_named_only, cfg_tab_bar);
+    fprintf(f, "lang=%d\nfont=%d\ntheme=%d\nicon_style=%d\nscale=%d\nlock_time=%d\nscreen_off_delay=%d\nlock_key=%d\nexternal_kb=%d\neth=%d\nsound=%d\nbt_named_only=%d\ntab_bar=%d\nbar_order=",
+            cfg_lang, font_id, cfg_theme, cfg_icon_style, cfg_scale, cfg_lock_time, cfg_screen_off_delay, cfg_lock_key, cfg_external_kb, cfg_eth_on, cfg_sound, cfg_bt_named_only, cfg_tab_bar);
     for (int i = 0; i < CFG_BAR_MAX; i++) fprintf(f, "%s%d", i ? "," : "", cfg_bar_order[i]);
     fprintf(f, "\nbar_on=");
     for (int i = 0; i < CFG_BAR_MAX; i++) fprintf(f, "%s%d", i ? "," : "", cfg_bar_on[i] ? 1 : 0);

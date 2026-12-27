@@ -158,11 +158,19 @@ entry and every deployment payload file). `dist/` is git-ignored; upload the
   footer hints no longer advertise the Right-open shortcut. Esc/Back returns.
   UI scale moves 1% per tap (100–300%, any integer) and 5% per held-key
   repeat, with a percentage OSD.
-- Screen Off / Auto Lock: Settings → Screen has separate Screen Off (`dark_time`)
-  and Auto Lock (`lock_delay`) choices. Screen Off blanks the backlight; Auto
-  Lock locks immediately, 10/30 s, 1/2/3/5 min after screen off, or never.
-  Any key during the delay wakes without locking. Once locked, any key wakes
-  the screen but only `OK` unlocks; Space and other keys play the blocked sound.
+- Auto Lock / Screen Off: Settings → Screen has Auto Lock (`lock_time`: the
+  idle timeout before locking; never or 10/30/60/120/180/300 s) and Screen Off
+  (`screen_off_delay`: delay AFTER locking before blanking the backlight;
+  immediate, 10/30/60/120/180/300 s, or never). Once locked, the lock screen is
+  shown immediately; at the delay the backlight turns off. Any key while the
+  screen is off wakes it, but only `OK` (Enter) unlocks; Space and other keys
+  play the blocked sound. The lock screen also stays wakeable during the
+  screen-off delay.
+- Hold-to-lock key: on the clean unlocked home screen, hold the configured key
+  for 0.8 s to lock immediately (default `Esc`). A short press still performs
+  its normal action. Change it in Settings → Launcher → Hold-to-lock Key: press
+  any key (including Esc; modifiers are ignored) to bind. Stored as
+  `lock_key=<evdev code>`.
 - Storage & USB, diagnostics, timezone: Settings → System has a Storage & USB
   page (df/USB list; `R` refresh, `L` clean logs, `C` clean cache, `U` safely
   unmount USB), an Export Diagnostics action (writes `~/zero-diag-*.txt` with
@@ -348,8 +356,9 @@ font=6            # 5 = Pixel UI (160%), 6 = Pixel Mono (120%, default), 7 = Ner
 theme=0           # 0 dark, 1 light
 icon_style=0      # 0 color, 1 mono, 2 accent
 scale=120         # UI scale 100-300: 1% per tap, 5% while held (default 120%)
-dark_time=0       # 0 never, otherwise index in DarkTime options
-lock_delay=0      # 0 immediate after screen off, 1..6 = 10s/30s/1/2/3/5min, 7 = never
+lock_time=0       # idle before locking: 0 never, 1..6 = 10/30/60/120/180/300s
+screen_off_delay=0 # after lock: 0 immediate, 1..6 same delays, 7 = never
+lock_key=1        # evdev key code for home long-press lock (default 1 = Esc)
 external_kb=0
 eth=0
 sound=1           # official key sound effects
