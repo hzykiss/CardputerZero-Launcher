@@ -2550,14 +2550,19 @@ static void item_toggle_set(int id, int on, long long now)
         cfg_save();
         break;
     case IT_ADB: {
+        g_busy = on ? L("正在开启 ADB…", "Enabling ADB…")
+                    : L("正在关闭 ADB…", "Disabling ADB…");
+        if (sys_present_cb) sys_present_cb();
         int rc = sys_adb_set(on);
+        g_busy = NULL;
         if (rc == 0) {
             sys_adb_status(&g_adb);
             if (!g_adb.valid) { g_adb.valid = 1; g_adb.enabled = on; }
             toast_set(now, "%s", on ? L("ADB 已开启（可能需要重启）", "ADB enabled (reboot may be needed)")
                                     : L("ADB 已关闭", "ADB disabled"));
         } else {
-            toast_set(now, "%s", L("ADB 设置失败（需要权限）", "ADB change failed (permission?)"));
+            sys_adb_status(&g_adb);
+            toast_set(now, "%s", L("ADB 设置失败（检查网络或 adbd）", "ADB change failed (network/adbd?)"));
         }
         break;
     }

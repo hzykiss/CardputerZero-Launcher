@@ -376,6 +376,22 @@ static int priv_ok(char *const argv[])
     return cmd_ok(args);
 }
 
+/* Root helper call with an explicit timeout for slow operations such as
+ * cardputer-adb installing packages or restarting systemd units. */
+static int priv_ok_timeout(char *const argv[], int timeout_ms)
+{
+    char *args[16];
+    int k = 0;
+    args[k++] = "sudo";
+    args[k++] = "-n";
+    args[k++] = "/usr/local/bin/zero-priv";
+    for (int i = 0; argv[i] && k < 15; i++) args[k++] = argv[i];
+    args[k] = NULL;
+    int ec = -1;
+    if (run_cmd_timeout(args, NULL, 0, &ec, timeout_ms) < 0) return -1;
+    return ec == 0 ? 0 : -1;
+}
+
 static int priv_capture(char *const argv[], const char *input, char *out, size_t cap,
                         int *exit_code, int timeout_ms)
 {
@@ -1819,7 +1835,10 @@ int sys_adb_set(int on)
 {
     if (g_sim) { sim_adb_enabled = on ? 1 : 0; return 0; }
     char *args[] = { "adb-set", on ? "1" : "0", NULL };
-    return priv_ok(args);
+    /* cardputer-adb may run apt-get and restart adbd/hotplug units; this can
+     * take 20+ seconds, so the default 4s command timeout killed it midway
+     * and made the Settings toggle look unresponsive. */
+    return priv_ok_timeout(args, 180000);
 }
 
 int sys_reboot(void)
