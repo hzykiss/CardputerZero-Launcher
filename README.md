@@ -168,8 +168,9 @@ entry and every deployment payload file). `dist/` is git-ignored; upload the
   pressed while the screen is off only wakes the display (even if it is `OK`).
   With no lock password set, press `OK` three times in a row to unlock; three
   dots show progress (hollow → filled). Any wrong key resets the count and
-  makes the three hollow dots shake briefly. The lock screen also stays
-  wakeable during the screen-off delay.
+  makes the three hollow dots shake briefly. The screen-off delay is counted
+  from locking (or from the last wake); unlock attempts and wrong keys do not
+  postpone it. The lock screen also stays wakeable during the screen-off delay.
 - Low power while locked/off: locking switches all CPU frequency policies
   to `powersave` (lowest OPP), stops the audio engine when the display turns
   off, suspends the 5 s idle redraw and status polling, and wakes only for

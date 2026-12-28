@@ -4764,7 +4764,9 @@ int app_key(int code, int press, int shift, int ctrl, int alt, int caps)
             audio_play(SND_SELECT);
             return 1;
         }
-        g_lock_t0 = now; /* any key while awake restarts the post-lock screen-off timer */
+        /* Keep the screen-off deadline anchored to when the lock screen
+         * appeared (or was last woken).  Unlock attempts must not postpone
+         * the configured screen-off time indefinitely. */
         g_last_activity = now;
         if (!cfg_lock_pass_enabled()) {
             if (press == 1 && (code == 28 || code == 96)) {
