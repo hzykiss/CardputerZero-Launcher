@@ -163,9 +163,13 @@ entry and every deployment payload file). `dist/` is git-ignored; upload the
 - Auto Lock / Screen Off: Settings → Screen has Auto Lock (`lock_time`: the
   idle timeout before locking; never or 10/30/60/120/180/300 s) and Screen Off
   (`screen_off_delay`: delay AFTER locking before clearing the framebuffer to
-  black, disabling the backlight, and blanking the panel via FBIOBLANK;
-  immediate, 10/30/60/120/180/300 s, or never). Once locked, the lock screen is
-  shown immediately; at the delay the backlight turns off. The first key
+  black, turning off the backlight, and blanking the panel via FBIOBLANK;
+  immediate, 10/30/60/120/180/300 s, or never). On CardputerZero the
+  `pwm_bl_m5stack` driver's brightness 0 disables the M5IOE1 PWM channel,
+  which physically leaves the backlight at full brightness; screen-off
+  therefore keeps PWM enabled at 20 kHz with duty 0 via the M5IOE1 I2C
+  registers. Once locked, the lock screen is shown immediately; at the delay
+  the backlight turns off. The first key
   pressed while the screen is off only wakes the display (even if it is `OK`).
   With no lock password set, press `OK` three times in a row to unlock; three
   dots show progress (hollow → filled). Any wrong key resets the count and

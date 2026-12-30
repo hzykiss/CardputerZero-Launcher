@@ -12,6 +12,7 @@
 #include <dirent.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/types.h>
@@ -809,10 +810,43 @@ int sys_brightness_set(int pct)
     return sys_write_int_file("/sys/class/backlight/backlight/brightness", (int)((long)pct * max / 100));
 }
 
+#ifndef I2C_SLAVE_FORCE
+#define I2C_SLAVE_FORCE 0x0706
+#endif
+
+/*
+ * CardputerZero's backlight is pwm_bl_m5stack driving M5IOE1 PWM channel 3.
+ * pwm_bl_m5stack turns the PWM channel off (enable bit cleared) for
+ * brightness 0, but this board's M5IOE1 leaves the output high when disabled,
+ * so brightness=0 physically produces full backlight instead of turning it
+ * off.  Keep PWM enabled at frequency 20 kHz and set duty to 0 instead:
+ * for channel 3 register 0x22 = 0x80 (enable, duty high=0), 0x21 = 0x00.
+ */
+static int m5ioe1_backlight_off(void)
+{
+    if (access("/sys/bus/i2c/devices/1-004f", F_OK) != 0) return -1;
+    int fd = open("/dev/i2c-1", O_RDWR);
+    if (fd < 0) return -1;
+    int ok = -1;
+    if (ioctl(fd, I2C_SLAVE_FORCE, 0x4f) == 0) {
+        unsigned char hi[2] = { 0x22, 0x80 };
+        unsigned char lo[2] = { 0x21, 0x00 };
+        if (write(fd, hi, 2) == 2 && write(fd, lo, 2) == 2) ok = 0;
+    }
+    close(fd);
+    return ok;
+}
+
 void sys_backlight_raw(int raw)
 {
     if (raw < 0) raw = 0;
     if (g_sim) { sim_bright = raw; return; }
+    if (raw == 0 && access("/sys/bus/i2c/devices/1-004f", F_OK) == 0) {
+        if (m5ioe1_backlight_off() == 0) return;
+        /* No i2c permission/error: at least never leave PWM disabled */
+        sys_write_int_file("/sys/class/backlight/backlight/brightness", 1);
+        return;
+    }
     sys_write_int_file("/sys/class/backlight/backlight/brightness", raw);
 }
 

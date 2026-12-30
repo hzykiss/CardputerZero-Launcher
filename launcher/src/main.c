@@ -334,6 +334,9 @@ static int device_main(void)
              * to sleep.  Backlight was already lowered by app.c. */
             fb_blackout(&fb);
             fb_panel_blank(&fb, 1);
+            /* pwm_bl_m5stack handles FB blanking by disabling PWM, which on
+             * M5IOE1 means full brightness.  Re-assert true duty-0 off. */
+            sys_backlight_raw(0);
             need_render = 0;
         } else if (!screen_off && last_screen_off) {
             /* Wake first, then redraw the lock screen over the black frame. */
