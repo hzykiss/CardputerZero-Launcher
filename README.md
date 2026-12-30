@@ -162,7 +162,8 @@ entry and every deployment payload file). `dist/` is git-ignored; upload the
   repeat, with a percentage OSD.
 - Auto Lock / Screen Off: Settings → Screen has Auto Lock (`lock_time`: the
   idle timeout before locking; never or 10/30/60/120/180/300 s) and Screen Off
-  (`screen_off_delay`: delay AFTER locking before blanking the backlight;
+  (`screen_off_delay`: delay AFTER locking before clearing the framebuffer to
+  black, disabling the backlight, and blanking the panel via FBIOBLANK;
   immediate, 10/30/60/120/180/300 s, or never). Once locked, the lock screen is
   shown immediately; at the delay the backlight turns off. The first key
   pressed while the screen is off only wakes the display (even if it is `OK`).

@@ -205,10 +205,33 @@ static FbDev g_fbdev;
 static int g_fb_ready = 0;
 static int g_kbd_fd = -1;
 
+static int fb_panel_blank(FbDev *fb, int blank)
+{
+    if (!fb || fb->fd < 0) return -1;
+    int level = blank ? FB_BLANK_POWERDOWN : FB_BLANK_UNBLANK;
+    int rc = ioctl(fb->fd, FBIOBLANK, level);
+    if (rc < 0)
+        fprintf(stderr, "[power] FBIOBLANK %d failed: %s\n", level, strerror(errno));
+    else
+        fprintf(stderr, "[power] FBIOBLANK %d ok\n", level);
+    return rc;
+}
+
+static void fb_blackout(FbDev *fb)
+{
+    /* A zero backlight alone does not guarantee that the panel stops showing
+     * its last frame (and some panels keep a faint image).  Clear the shared
+     * framebuffer to pure black before disabling panel output, then blank the
+     * panel via FBIOBLANK just like the stock screensaver does. */
+    gfx_clear(0);
+    fb_flush(fb);
+}
+
 static void on_present(void)
 {
     /* flush quickly while a blocking child process (nmcli/bluetoothctl) runs */
     if (!g_fb_ready) return;
+    if (app_screen_off_active()) return;
     app_render(sys_now_ms());
     fb_flush(&g_fbdev);
 }
@@ -300,11 +323,24 @@ static int device_main(void)
     int first_frame = 1;
     int last_power_save = -1;
     int last_audio_suspend = -1;
+    int last_screen_off = 0;
     while (!g_quit) {
         long long now = sys_now_ms();
         if (app_tick(now)) need_render = 1;
         int screen_off = app_screen_off_active();
         int power_save = app_power_save_active();
+        if (screen_off && !last_screen_off) {
+            /* Entering screen-off: paint black, flush it, then tell the panel
+             * to sleep.  Backlight was already lowered by app.c. */
+            fb_blackout(&fb);
+            fb_panel_blank(&fb, 1);
+            need_render = 0;
+        } else if (!screen_off && last_screen_off) {
+            /* Wake first, then redraw the lock screen over the black frame. */
+            fb_panel_blank(&fb, 0);
+            need_render = 1;
+        }
+        last_screen_off = screen_off;
         /* While the screen is dark there is nothing to compose; while locked
          * on the lit lock screen only dirty updates (minute/shake/typing) are
          * drawn.  This removes the old 5 s forced redraws and lets the CPU
