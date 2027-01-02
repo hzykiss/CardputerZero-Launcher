@@ -714,6 +714,7 @@ def main():
     if cmd == "app-remove" and len(sys.argv) == 3:
         path = os.path.realpath(sys.argv[2])
         allowed = ("/usr/share/applications/", "/usr/local/share/applications/",
+                   "/usr/share/APPLaunch/applications/",
                    "/home/cardputer/.local/share/applications/",
                    invoking_home() + ".local/share/applications/")
         if not (path.endswith(".desktop") and path.startswith(allowed)):

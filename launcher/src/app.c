@@ -3727,7 +3727,16 @@ static int confirm_execute(int action, long long now)
         g_busy = NULL;
         if (rc == 0) {
             apps_load();
-            rebuild_drawer();
+            apps_state_load();
+            if (g_car_n <= 0) {
+                g_home_sel = 0; g_home_target = 0; g_car_pos = 0; g_car_start = 0; g_car_anim = 0; g_car_vel = 0;
+            } else {
+                if (g_home_target < 0 || g_home_target >= g_car_n) g_home_target = g_car_n - 1;
+                g_home_sel = g_home_target;
+                if (g_car_pos < 0 || g_car_pos >= (float)g_car_n) g_car_pos = (float)g_home_sel;
+            }
+            if (g_drawer_sel >= g_draw_n) g_drawer_sel = g_draw_n > 0 ? g_draw_n - 1 : 0;
+            if (g_app_menu_app >= g_app_n) g_app_menu_app = -1;
             toast_set(now, L("已卸载 %s", "Uninstalled %s"), g_confirm_name);
         } else {
             toast_set(now, "%s", L("卸载失败", "Uninstall failed"));
@@ -6967,35 +6976,91 @@ static void render_confirm(long long now)
     draw_topbar(L("确认", "Confirm"), now);
     gfx_rrect(30, 29, 260, 112, 12, C_CARD, 255);
     gfx_rrect_stroke(30.5f, 29.5f, 259.0f, 111.0f, 11.5f, 1.4f, C_CARD_EDGE, 255);
-    int is_reboot = (p->confirm_action == CA_REBOOT);
-    int is_time = (p->confirm_action == CA_TIME);
-    int is_wifi = (p->confirm_action == CA_WIFI_FORGET);
-    int is_bt = (p->confirm_action == CA_BT_REMOVE);
-    int is_user = (p->confirm_action == CA_USER_RENAME);
-    int is_danger = !is_time && !is_wifi && !is_bt && !is_user;
-    gfx_icon(is_user ? IC_LOCK : (is_time ? IC_CLOCK : (is_wifi ? IC_WIFI : (is_bt ? IC_BLUETOOTH : (is_reboot ? IC_REBOOT : IC_POWER)))), 160.0f, 47.0f, 10.5f,
-             (is_time || is_reboot || is_user) ? C_ACCENT : C_ORANGE, 255);
+    int act = p->confirm_action;
+    int is_reboot = (act == CA_REBOOT);
+    int is_shutdown = (act == CA_SHUTDOWN);
+    int is_time = (act == CA_TIME);
+    int is_wifi = (act == CA_WIFI_FORGET);
+    int is_bt = (act == CA_BT_REMOVE);
+    int is_user = (act == CA_USER_RENAME);
+    int is_uninstall = (act == CA_APP_UNINSTALL);
+    int is_logs = (act == CA_STORAGE_LOGS);
+    int is_cache = (act == CA_STORAGE_CACHE);
+    int is_usb = (act == CA_USB_UNMOUNT);
+    int icon = IC_WARN;
+    int icon_accent = (is_time || is_reboot || is_user);
     char titlebuf[96];
-    if (is_wifi) snprintf(titlebuf, sizeof(titlebuf), L("忘记 %s？", "Forget %s?"), g_confirm_name);
-    else if (is_bt) snprintf(titlebuf, sizeof(titlebuf), L("移除 %s？", "Remove %s?"), g_confirm_name);
-    else if (is_user) snprintf(titlebuf, sizeof(titlebuf), L("改名为 %s？", "Rename to %s?"), g_pending_new_user);
-    const char *title = is_wifi ? titlebuf
-                       : (is_bt ? titlebuf
-                       : (is_user ? titlebuf
-                       : (is_time ? L("写入硬件时钟？", "Write to RTC?")
-                       : (is_reboot ? L("重启设备？", "Reboot device?") : L("关闭设备？", "Power off device?")))));
     char tmsg[64];
-    if (is_time) snprintf(tmsg, sizeof(tmsg), "%04d-%02d-%02d %02d:%02d", g_ts_vals[0], g_ts_vals[1], g_ts_vals[2], g_ts_vals[3], g_ts_vals[4]);
-    const char *msg = is_time ? tmsg
-                      : (is_wifi ? L("将删除已保存的 Wi-Fi 配置。", "The saved Wi-Fi profile will be deleted.")
-                      : (is_bt ? L("将取消配对并忘记此设备。", "The device will be unpaired and forgotten.")
-                      : (is_user ? L("迁移主目录并更新配置，然后重启。", "Rename account, migrate files, reboot.")
-                      : (is_reboot ? L("设备将立即重启。", "The device will restart now.")
-                                   : L("设备将立即关机，需重新开机。", "The device will power off now.")))));
+    const char *title = NULL;
+    const char *msg = NULL;
+    const char *bl = L("取消", "Cancel");
+    const char *br = L("确定", "OK");
+
+    if (is_time) {
+        icon = IC_CLOCK;
+        title = L("写入硬件时钟？", "Write to RTC?");
+        snprintf(tmsg, sizeof(tmsg), "%04d-%02d-%02d %02d:%02d",
+                 g_ts_vals[0], g_ts_vals[1], g_ts_vals[2], g_ts_vals[3], g_ts_vals[4]);
+        msg = tmsg;
+        bl = L("否", "No");
+        br = L("是", "Yes");
+    } else if (is_wifi) {
+        icon = IC_WIFI;
+        snprintf(titlebuf, sizeof(titlebuf), L("忘记 %s？", "Forget %s?"), g_confirm_name);
+        title = titlebuf;
+        msg = L("将删除已保存的 Wi-Fi 配置。", "The saved Wi-Fi profile will be deleted.");
+        br = L("忘记", "Forget");
+    } else if (is_bt) {
+        icon = IC_BLUETOOTH;
+        snprintf(titlebuf, sizeof(titlebuf), L("移除 %s？", "Remove %s?"), g_confirm_name);
+        title = titlebuf;
+        msg = L("将取消配对并忘记此设备。", "The device will be unpaired and forgotten.");
+        br = L("移除", "Remove");
+    } else if (is_user) {
+        icon = IC_LOCK;
+        snprintf(titlebuf, sizeof(titlebuf), L("改名为 %s？", "Rename to %s?"), g_pending_new_user);
+        title = titlebuf;
+        msg = L("迁移主目录并更新配置，然后重启。", "Rename account, migrate files, reboot.");
+        br = L("确认", "Rename");
+    } else if (is_reboot) {
+        icon = IC_REBOOT;
+        title = L("重启设备？", "Reboot device?");
+        msg = L("设备将立即重启。", "The device will restart now.");
+        br = L("重启", "Reboot");
+    } else if (is_shutdown) {
+        icon = IC_POWER;
+        title = L("关闭设备？", "Power off device?");
+        msg = L("设备将立即关机，需重新开机。", "The device will power off now.");
+        br = L("关机", "Power Off");
+    } else if (is_uninstall) {
+        icon = IC_WARN;
+        snprintf(titlebuf, sizeof(titlebuf), L("卸载 %s？", "Uninstall %s?"), g_confirm_name);
+        title = titlebuf;
+        msg = L("将删除该应用的启动项。", "The app launcher entry will be removed.");
+        br = L("卸载", "Uninstall");
+    } else if (is_logs) {
+        icon = IC_STORAGE;
+        title = L("清理系统日志？", "Clear system logs?");
+        msg = L("系统日志将裁剪到最近 2 MB。", "System logs will be trimmed to 2 MB.");
+        br = L("清理", "Clear");
+    } else if (is_cache) {
+        icon = IC_STORAGE;
+        title = L("清理缓存？", "Clear cache?");
+        msg = L("将删除缩略图与启动器缓存。", "Thumbnails and launcher caches will be deleted.");
+        br = L("清理", "Clear");
+    } else if (is_usb) {
+        icon = IC_PLUG;
+        title = L("安全卸载 U 盘？", "Safely unmount USB?");
+        msg = L("将卸载所有已挂载的 U 盘。", "All mounted USB drives will be unmounted.");
+        br = L("卸载", "Unmount");
+    } else {
+        icon = IC_WARN;
+        title = L("确认操作？", "Confirm action?");
+        msg = L("是否继续？", "Continue?");
+    }
+    gfx_icon(icon, 160.0f, 47.0f, 10.5f, icon_accent ? C_ACCENT : C_ORANGE, 255);
     draw_text_fit_cy(160, 68.0f, title, UI_FS, 236.0f, C_TEXT, 255, 1);
     draw_text_fit_cy(160, 84.0f, msg, UI_FS, 236.0f, C_DIM, 255, 1);
-    const char *bl = is_time ? L("否", "No") : L("取消", "Cancel");
-    const char *br = is_time ? L("是", "Yes") : (is_wifi ? L("忘记", "Forget") : (is_bt ? L("移除", "Remove") : (is_user ? L("确认", "Rename") : (is_reboot ? L("重启", "Reboot") : L("关机", "Power Off")))));
     float bw = 104.0f, bh = 28.0f;
     float bx0 = 51.0f, bx1 = 165.0f;
     float by = 99.0f;
@@ -7854,6 +7919,12 @@ int app_sim_screen(const char *name)
         return 1;
     }
     if (!strcmp(name, "confirm")) { open_confirm(CA_REBOOT); return 1; }
+    if (!strcmp(name, "uninstall")) {
+        snprintf(g_confirm_path, sizeof(g_confirm_path), "%s/applications/demo.desktop", sys_root());
+        snprintf(g_confirm_name, sizeof(g_confirm_name), "%s", L("示例应用", "Sample App"));
+        open_confirm(CA_APP_UNINSTALL);
+        return 1;
+    }
     if (!strcmp(name, "text")) {
         open_text(TXT_BT_ALIAS, L("蓝牙别名", "Alias"), L("蓝牙名称", "Bluetooth name"), "M5Zero", L("其他设备搜索时显示的名称", "Name shown to other devices"), now);
         return 1;
